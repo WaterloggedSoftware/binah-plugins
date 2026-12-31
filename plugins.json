@@ -1,4 +1,19 @@
 {
   "format": 1,
-  "plugins": []
+  "plugins": [
+    {
+      "about": "Reads the data, sheets and dashboards of .twbx and .twb files.",
+      "files": {
+        "windows-x64": {
+          "address": "https://github.com/WaterloggedSoftware/binah-plugins/releases/download/tableau-1.0/tableau-1.0-windows-x64.bwp",
+          "sha256": "e599c9309dc33ba6ce6538ce21381309c5d5e71092643e259c3dba5d330ecc0c",
+          "size": 74833542
+        }
+      },
+      "id": "tableau",
+      "license": "Apache-2.0",
+      "name": "Tableau workbook",
+      "version": "1.0"
+    }
+  ]
 }
