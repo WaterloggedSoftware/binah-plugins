@@ -1,0 +1,23 @@
+[package]
+name = "plugin-tableau"
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Each plugin is built on its own.
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false }
+hyperdb-api = "1"
+indexmap = { version = "2", features = ["serde"] }
+plugin-kit = { path = "../plugin-kit" }
+regex = "1"
+roxmltree = "0.21"
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,9 @@
+Snowflake, a plugin for Binah
+Copyright © 2027 Waterlogged Software LLC
+
+Licensed under the Apache License, Version 2.0. The text is in LICENSE.txt.
+
+This plugin is not made, sponsored or approved by Snowflake Inc.. Snowflake is a trademark of Snowflake Inc. It is named here only
+to say what the plugin reads.
+
+The libraries in the program, with their licenses, are in licenses/libraries.txt.

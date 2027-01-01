@@ -1,0 +1,20 @@
+Tableau workbook, a plugin for Binah
+Copyright © 2027 Waterlogged Software LLC
+
+Licensed under the Apache License, Version 2.0. The text is in LICENSE.txt.
+
+This plugin is not made, sponsored or approved by Tableau or Salesforce. Tableau
+and Hyper are trademarks of their owner. They are named here only to say which
+files the plugin reads.
+
+
+Made by others
+
+The folder "hyper" holds hyperd, unchanged, of the Tableau Hyper API.
+Copyright (c) 2016 - 2023, Salesforce, Inc. and its licensors. All rights
+reserved. Protected by U.S. Patents and Trademarks as noted at
+http://www.tableau.com/ip; Patents pending.
+It is used under the Apache License, Version 2.0. Its license, its notice and the
+list of what it is made of are in that folder.
+
+The libraries in the program, with their licenses, are in licenses/libraries.txt.

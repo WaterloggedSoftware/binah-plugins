@@ -1,0 +1,38 @@
+{
+  "protocol": 1,
+  "id": "redshift",
+  "name": "Amazon Redshift",
+  "version": "1.0",
+  "about": "Reads tables and views of an Amazon Redshift cluster or serverless workgroup. Filters, totals and joins are worked out there.",
+  "picture": "icon.svg",
+  "source": {
+    "group": "server",
+    "settings": [
+      {
+        "key": "host",
+        "label": "Server",
+        "kind": "text",
+        "required": true,
+        "help": "The endpoint in the AWS console, without the port and database at its end."
+      },
+      { "key": "port", "label": "Port", "kind": "integer", "default": "5439" },
+      { "key": "database", "label": "Database", "kind": "text", "required": true, "default": "dev" },
+      { "key": "user", "label": "Username", "kind": "text", "required": true },
+      { "key": "password", "label": "Password", "kind": "password" },
+      {
+        "key": "schema",
+        "label": "Schema",
+        "kind": "text",
+        "help": "Only list the tables of this one. Leave empty for all that you can use."
+      },
+      {
+        "key": "identity",
+        "label": "Server's identity",
+        "kind": "choice",
+        "options": [["checked", "Check it"], ["unchecked", "Do not check it"]],
+        "default": "checked",
+        "help": "The connection is always encrypted. Only leave out the check if you connect through a tunnel, where the name of the server is not its own."
+      }
+    ]
+  }
+}

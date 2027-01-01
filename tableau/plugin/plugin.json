@@ -1,0 +1,25 @@
+{
+  "protocol": 1,
+  "id": "tableau",
+  "name": "Tableau workbook",
+  "version": "1.0",
+  "about": "Reads the data, sheets and dashboards of .twbx and .twb files.",
+  "picture": "icon.png",
+  "source": {
+    "group": "file",
+    "settings": [
+      {
+        "key": "path",
+        "label": "File",
+        "kind": "file",
+        "extensions": ["twbx"],
+        "required": true,
+        "help": "A packaged workbook. Its extracts are read; the file is never changed."
+      }
+    ]
+  },
+  "workbooks": {
+    "name": "Tableau workbook",
+    "extensions": ["twbx", "twb"]
+  }
+}

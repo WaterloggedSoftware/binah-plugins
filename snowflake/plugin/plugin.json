@@ -1,0 +1,57 @@
+{
+  "protocol": 1,
+  "id": "snowflake",
+  "name": "Snowflake",
+  "version": "1.0",
+  "about": "Reads tables and views of a Snowflake database. Filters, totals and joins are worked out there.",
+  "picture": "icon.svg",
+  "source": {
+    "group": "server",
+    "settings": [
+      {
+        "key": "account",
+        "label": "Account",
+        "kind": "text",
+        "required": true,
+        "help": "Such as myorg-myaccount, or the address of your Snowflake page."
+      },
+      {
+        "key": "login",
+        "label": "Log in with",
+        "kind": "choice",
+        "options": [["token", "An access token"], ["key", "A private key"]],
+        "default": "token",
+        "help": "Snowflake no longer lets programs log in with only a password."
+      },
+      {
+        "key": "token",
+        "label": "Access token",
+        "kind": "password",
+        "help": "Made in Snowflake, in the settings of your user. Only for an access token."
+      },
+      { "key": "user", "label": "Username", "kind": "text", "help": "Only for a private key." },
+      {
+        "key": "key_file",
+        "label": "Private key",
+        "kind": "file",
+        "extensions": ["p8", "pem", "key"],
+        "help": "The file of an RSA key whose public half your user has in Snowflake."
+      },
+      { "key": "key_password", "label": "Password of the key", "kind": "password", "help": "If it has one." },
+      {
+        "key": "warehouse",
+        "label": "Warehouse",
+        "kind": "text",
+        "help": "What does the work, and costs credits while it runs. Leave empty for your usual one."
+      },
+      { "key": "database", "label": "Database", "kind": "text", "required": true },
+      {
+        "key": "schema",
+        "label": "Schema",
+        "kind": "text",
+        "help": "Only list the tables of this one. Leave empty for all that you can use."
+      },
+      { "key": "role", "label": "Role", "kind": "text", "help": "Leave empty for your usual one." }
+    ]
+  }
+}

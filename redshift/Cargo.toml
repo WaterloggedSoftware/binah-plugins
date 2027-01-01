@@ -1,0 +1,32 @@
+[package]
+name = "plugin-redshift"
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "A plugin that reads Amazon Redshift, with filters, totals and joins worked out there."
+
+# Each plugin is built on its own.
+[workspace]
+
+[dependencies]
+plugin-kit = { path = "../plugin-kit" }
+# One connection that answers one question needs no threads.
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+tokio-postgres = "0.7"
+# The same TLS as the connectors, for the same reasons: nothing has to be
+# installed to build it.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-postgres-rustls = "0.14"
+webpki-roots = "1"
+futures-util = { version = "0.3", default-features = false }
+
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"

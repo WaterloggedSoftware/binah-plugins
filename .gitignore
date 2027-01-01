@@ -1,0 +1,9 @@
+target/
+*.bwp
+# Too large for GitHub. tableau/README.md says where it comes from.
+tableau/plugin/hyper/hyperd.exe
+# The key that the list is signed with never belongs here.
+*.pem
+*.p8
+# Except those made for the tests, which open nothing.
+!snowflake/tests/key*

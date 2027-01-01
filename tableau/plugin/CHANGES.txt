@@ -1,0 +1,58 @@
+1.0
+- Nothing has to be installed first: neither Python nor the Hyper API.
+- Opens workbooks and reads their data in about half the time.
+- One odd value in a workbook no longer keeps all of it from opening.
+
+0.11
+- Workbooks without an extract can be opened if they read text files or Excel workbooks. Files that are not where they were are asked for. It needs Binah 0.2.8.
+- Groups, sets, hierarchies and fields in steps come over, and can be changed.
+- Totals that go by the fields of their sheet (include and exclude) come over if all their sheets have the same ones.
+- Maps with shaded places, treemaps, bubbles, donuts and pictures behind a scatter plot.
+- Forecasts, groups of similar points, fixed lines, margins of error and the middle half.
+- Filters by a total, and those for the first few by a setting.
+- Percent of total and the like are shown when the original named fields with a colon or a number at the end.
+
+0.10
+- Two numbers on one chart with an axis on each side come over that way, with their colors and kinds of chart. It has to be numbers on Rows, and Binah 0.1.21.
+
+0.9
+- Dates are written the way they were, on axes and on pointing at small charts.
+- Pictures by themselves are in the middle of their column.
+
+0.8
+- Axes begin and end where they did, and lines of averages look the way they did.
+- Strips of color along the edges of a page, and the names of rings in their colors.
+- The parts of a bar are in the same order.
+
+0.7
+- Axes are called what they were, and headings that were not shown stay away.
+
+0.6
+- What was written above a chart in place of its name comes along, with its signs and colors.
+- Buttons made from sheets keep their color.
+- Rounded numbers in a text keep their decimals, such as 27.0.
+
+0.5
+- Rings that were made of polygons come as a heatmap in rings, in the same order, with the names around them.
+- What changed while something was pointed at does so again. Clicks still work as before.
+- Text on its side stays that way, and links in a text can be clicked.
+- Bars that were made to fit all fit.
+- Workbooks whose data was written straight into the file can be read, too.
+
+0.4
+- Text keeps its exact size on pages, in tables and on hover cards, and words in a line can look unlike each other.
+- Hover cards of small charts tell the day and the number under the mouse.
+- Candles come filled and in their own colors, tables with thin lines between rows, and numbers without a minus sign where they had none.
+- A sheet that was there to choose a setting comes as buttons. Pages are white.
+
+0.3
+- Tables made of columns beside each other come with their small charts, arrows, colors, texts, hover cards and widths.
+- Lines and symbols drawn with text are kept.
+
+0.2
+- One file, with a picture.
+- No longer brings Tableau's Hyper API along. Binah says if it or Python is missing.
+- Windows only for now.
+
+0.1
+- First version.

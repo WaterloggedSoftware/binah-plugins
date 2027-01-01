@@ -1,0 +1,32 @@
+[package]
+name = "plugin-snowflake"
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "A plugin that reads Snowflake, with filters, totals and joins worked out there."
+
+# Each plugin is built on its own.
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+# Only for private keys that have a password.
+pkcs8 = { version = "0.10", features = ["encryption"] }
+plugin-kit = { path = "../plugin-kit" }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+[dev-dependencies]
+flate2 = "1"
+postgres = "0.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
