@@ -759,8 +759,14 @@ impl Sheets {
     /// one. Where both are there, the one that they are not about has to go.
     fn meant(&mut self, w: E, name: &str, marks: &mut IndexMap<&'static str, Mark>) {
         let mut said: Vec<P> = Vec::new();
-        for r in w.iter("customized-label").iter().flat_map(|l| l.iter("run")).flat_map(|r| refs(r.text())) {
-            said.extend(self.find(&r.text, name));
+        // Only the first that says something is written here.
+        for l in w.iter("customized-label") {
+            for r in l.iter("run").into_iter().flat_map(|r| refs(r.text())) {
+                said.extend(self.find(&r.text, name));
+            }
+            if !said.is_empty() {
+                break;
+            }
         }
         if let Some(Mark::Many(all)) = marks.get_mut("label") {
             let there = all.clone();
