@@ -110,7 +110,9 @@ enum Kind {
     End,
 }
 
-fn tokens(text: &str) -> Res<Vec<(Kind, String)>> {
+/// What it is made of. Words are in capitals, as the language has them, and
+/// beside that as they were written.
+fn tokens(text: &str) -> Res<(Vec<(Kind, String)>, Vec<String>)> {
     let token: &Regex = re!(
         r#"(?xs)^(?:\s+|//[^\n]*|/\*.*?\*/
         |(?P<ref>\[(?:[^\]]|\]\])*\](?:\.\[(?:[^\]]|\]\])*\])?)
@@ -128,7 +130,7 @@ fn tokens(text: &str) -> Res<Vec<(Kind, String)>> {
         ("name", Kind::Name),
         ("op", Kind::Op),
     ];
-    let mut out = Vec::new();
+    let (mut out, mut raw) = (Vec::new(), Vec::new());
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
         let Some(m) = token.captures(rest) else {
@@ -137,6 +139,7 @@ fn tokens(text: &str) -> Res<Vec<(Kind, String)>> {
         for (name, kind) in kinds {
             if let Some(v) = m.name(name) {
                 let v = v.as_str();
+                raw.push(v.to_string());
                 let v = if kind == Kind::Name { v.to_uppercase() } else { v.to_string() };
                 out.push((kind, v));
             }
@@ -144,7 +147,8 @@ fn tokens(text: &str) -> Res<Vec<(Kind, String)>> {
         rest = &rest[m[0].len()..];
     }
     out.push((Kind::End, String::new()));
-    Ok(out)
+    raw.push(String::new());
+    Ok((out, raw))
 }
 
 const OPS: [(&str, &str, u8); 16] = [
@@ -190,8 +194,10 @@ impl Names for Nothing {
 }
 
 pub fn read(text: &str, names: &mut dyn Names) -> Res<N> {
+    let (t, raw) = tokens(text)?;
     let mut p = Parser {
-        t: tokens(text)?,
+        t,
+        raw,
         i: 0,
         deep: 0,
         names,
@@ -205,6 +211,7 @@ pub fn read(text: &str, names: &mut dyn Names) -> Res<N> {
 
 struct Parser<'a> {
     t: Vec<(Kind, String)>,
+    raw: Vec<String>,
     i: usize,
     deep: usize,
     names: &'a mut dyn Names,
@@ -365,7 +372,19 @@ impl Parser<'_> {
                 let test = bin(op, x.clone(), y.clone());
                 return Ok(n(If(vec![(test, x.clone())], y.clone())));
             }
+            if let ("MAKEDATE", [year, month, day]) = (v.as_str(), &a[..])
+                && let (Int(year), Int(month), Int(day)) = (&**year, &**month, &**day)
+                && let Ok(day) = date_of(&format!("{year:04}-{month:02}-{day:02}"))
+            {
+                return Ok(day);
+            }
             return Ok(n(Call(v, a)));
+        }
+        // Brackets are only needed around names with a space in them.
+        if kind == Kind::Name
+            && let Ok(found) = self.names.resolve(&format!("[{}]", self.raw[self.i - 1]))
+        {
+            return Ok(found);
         }
         cannot(match v.is_empty() {
             true => "it stops halfway".to_string(),
@@ -553,7 +572,7 @@ impl Book {
             "FLOOR" | "CEILING" | "INT" | "LEN" | "FIND" | "ASCII" | "DATEPART" | "YEAR" | "QUARTER" | "MONTH"
             | "WEEK" | "DAY" | "COUNT" | "COUNTD" | "DATEDIFF" | "SIGN" => "integer",
             "STR" | "LEFT" | "RIGHT" | "MID" | "UPPER" | "LOWER" | "TRIM" | "LTRIM" | "RTRIM" | "PROPER" | "SPLIT"
-            | "REPLACE" | "CHAR" | "REGEXP_EXTRACT" | "REGEXP_REPLACE" | "DATENAME" => "text",
+            | "REPLACE" | "CHAR" | "REGEXP_EXTRACT" | "REGEXP_REPLACE" | "DATENAME" | "SPACE" => "text",
             "CONTAINS" | "STARTSWITH" | "ENDSWITH" | "ISNULL" | "REGEXP_MATCH" => "yes_no",
             "DATE" | "TODAY" | "MAKEDATE" => "date",
             "DATEADD" => return a.last().and_then(|x| self.typ(x)),
@@ -723,8 +742,22 @@ pub fn sql(b: &mut Book, q: &mut Query, of: &N) -> Res<String> {
             let at = s!(at);
             format!("PERCENTILE_CONT({at}) WITHIN GROUP (ORDER BY {})", s!(first))
         }
-        ("INT", _) => format!("CAST(TRUNC({}) AS BIGINT)", s!(first)),
-        ("FLOAT", _) => format!("CAST({} AS DOUBLE PRECISION)", s!(first)),
+        ("INT" | "FLOAT", _) => {
+            let (x, ty) = (s!(first), b.typ(first));
+            let x = match ty {
+                // What is no number is missing, and not a mistake.
+                Some("text") => {
+                    let plain = quote(r"^\s*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?\s*$");
+                    format!("CASE WHEN {x} ~ {plain} THEN CAST(TRIM({x}) AS DOUBLE PRECISION) END")
+                }
+                Some("yes_no") => format!("CASE WHEN {x} THEN 1 WHEN NOT {x} THEN 0 END"),
+                _ => x,
+            };
+            match f {
+                "INT" => format!("CAST(TRUNC({x}) AS BIGINT)"),
+                _ => format!("CAST({x} AS DOUBLE PRECISION)"),
+            }
+        }
         ("STR", _) => format!("CAST({} AS TEXT)", s!(first)),
         ("ZN", _) => format!("COALESCE({}, 0)", s!(first)),
         ("ISNULL", _) => format!("({} IS NULL)", s!(first)),
@@ -781,6 +814,26 @@ pub fn sql(b: &mut Book, q: &mut Query, of: &N) -> Res<String> {
         ("DATEDIFF", [x, y, ..]) if part == "day" => {
             format!("(CAST({} AS DATE) - CAST({} AS DATE))", s!(y), s!(x))
         }
+        // How many times a new one began, and not how many would fit between.
+        ("DATEDIFF", [x, y, ..]) if matches!(&*part, "year" | "quarter" | "month") => {
+            let count = |v: String| match &*part {
+                "year" => format!("EXTRACT(YEAR FROM {v})"),
+                "quarter" => format!("(EXTRACT(YEAR FROM {v}) * 4 + EXTRACT(QUARTER FROM {v}))"),
+                _ => format!("(EXTRACT(YEAR FROM {v}) * 12 + EXTRACT(MONTH FROM {v}))"),
+            };
+            format!("CAST({} - {} AS BIGINT)", count(s!(y)), count(s!(x)))
+        }
+        ("DATEDIFF", [x, y, ..]) if matches!(&*part, "hour" | "minute" | "second") => {
+            let long = match &*part {
+                "hour" => 3600,
+                "minute" => 60,
+                _ => 1,
+            };
+            let count = |v: String| format!("FLOOR(EXTRACT(EPOCH FROM CAST({v} AS TIMESTAMP)) / {long})");
+            format!("CAST({} - {} AS BIGINT)", count(s!(y)), count(s!(x)))
+        }
+        ("SPACE", _) => format!("REPEAT(' ', CAST(GREATEST({}, 0) AS INTEGER))", s!(first)),
+        ("MAKEDATE", [month, day]) => format!("MAKE_DATE({}, {}, {})", s!(first), s!(month), s!(day)),
         ("PERCENTILE" | "CONTAINS" | "STARTSWITH", []) => return missing(f),
         _ => return nothing(),
     })
@@ -1014,6 +1067,13 @@ pub fn own_inner(b: &mut Book, w: W, of: &N) -> Res<String> {
     Ok(match (f, &a[..]) {
         ("ZN", [x, ..]) => format!("if_empty({}, 0)", o!(x)),
         ("INT", [x, ..]) if b.typ(x) == Some("integer") => o!(x),
+        // Of rows it is rather a column, which is easier to read.
+        ("INT", [x, ..]) if b.typ(x) == Some("number") && b.aggregated(x) => {
+            let x = o!(x);
+            format!("(if {x} < 0 then ceiling({x}) else floor({x}))")
+        }
+        ("INT", [x, ..]) if matches!(&**x, Param(_, "text", _)) => format!("floor(number({}))", o!(x)),
+        ("SPACE", [x]) => format!("left(\"{}\", {})", " ".repeat(100), o!(x)),
         ("DATEPART", [_, x, ..])
             if matches!(&*part, "year" | "quarter" | "month" | "day" | "hour" | "minute") =>
         {
@@ -1023,6 +1083,15 @@ pub fn own_inner(b: &mut Book, w: W, of: &N) -> Res<String> {
             format!("start_of({}, \"{part}\")", o!(x))
         }
         ("DATEDIFF", [_, x, y]) if part == "day" => format!("days_between({}, {})", o!(x), o!(y)),
+        ("DATEDIFF", [_, x, y]) if matches!(&*part, "year" | "quarter" | "month") => {
+            let (x, y) = (o!(x), o!(y));
+            let years = format!("(year({y}) - year({x}))");
+            match &*part {
+                "year" => years,
+                "quarter" => format!("({years} * 4 + quarter({y}) - quarter({x}))"),
+                _ => format!("({years} * 12 + month({y}) - month({x}))"),
+            }
+        }
         _ => return cannot(format!("there is nothing like {f}")),
     })
 }
@@ -1052,6 +1121,20 @@ mod tests {
         assert!(matches!(&*read("{ sum(1) }").unwrap(), Fixed(d, _) if d.is_empty()));
         assert_eq!(read("1 +").unwrap_err(), "it stops halfway");
         assert_eq!(read("#2026-01-15#").unwrap(), n(Date("2026-01-15".into())));
+        assert_eq!(read("makedate(2022, 04, 18)").unwrap(), n(Date("2022-04-18".into())));
+    }
+
+    #[test]
+    fn names_can_go_without_brackets_and_keep_their_capitals() {
+        struct One;
+        impl Names for One {
+            fn resolve(&mut self, name: &str) -> Res<N> {
+                if name == "[__MyToday]" { Ok(n(Field(7))) } else { cannot("there is no field") }
+            }
+        }
+        let found = read("__MyToday >= 1 and NOT true", &mut One).unwrap();
+        assert_eq!(found, bin("AND", bin(">=", n(Field(7)), n(Int(1))), n(Not(n(Bool(true))))));
+        assert_eq!(read("__MyDay", &mut One).unwrap_err(), "'__MYDAY' is out of place");
     }
 
     #[test]

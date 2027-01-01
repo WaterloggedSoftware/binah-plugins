@@ -2,7 +2,7 @@
 
 use crate::data::{Book, Fid};
 use crate::re;
-use crate::sheets::{P, Sheets};
+use crate::sheets::{P, Sheets, first_ref};
 use crate::xml::{E, float};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -246,11 +246,11 @@ fn number(text: Option<&str>) -> Option<Value> {
     let mut parts = pattern.split(';');
     let first = parts.next().unwrap_or_default();
     let second = parts.next();
-    let m = re!(r##"(?s)^((?:"[^"]*"|[^#0"])*)([#0,]*0)(?:\.(0+))?(,*)((?:"[^"]*"|[^#0"])*)$"##).captures(first)?;
+    let m = re!(r##"(?s)^((?:"[^"]*"|[^#0"])*)([#0,]*0)(,*)(?:\.(0+))?(,*)((?:"[^"]*"|[^#0"])*)$"##).captures(first)?;
     let plain = |i| m.get(i).map_or("", |m| m.as_str()).replace(['"', '\\'], "");
-    let (before, mut after) = (plain(1), plain(5));
+    let (before, mut after) = (plain(1), plain(6));
     let mut out = Map::new();
-    out.insert("decimals".into(), json!(m.get(3).map_or(0, |m| m.len())));
+    out.insert("decimals".into(), json!(m.get(4).map_or(0, |m| m.len())));
     if after.contains('%') {
         out.insert("percent".into(), json!(true));
         after = after.replace('%', "");
@@ -258,7 +258,8 @@ fn number(text: Option<&str>) -> Option<Value> {
     if !m[2].contains(',') {
         out.insert("ungrouped".into(), json!(true));
     }
-    let units = match m[4].len() {
+    // Before the decimals or after them.
+    let units = match m[3].len() + m[5].len() {
         0 => None,
         1 => Some(("thousands", "K")),
         2 => Some(("millions", "M")),
@@ -393,7 +394,7 @@ impl Fields {
         // The way it is written most, for all of its sheets.
         let mut said: IndexMap<Fid, Vec<(Value, usize)>> = IndexMap::new();
         for w in b.xml.all("worksheets/worksheet") {
-            for (f, n) in out.on(b, w) {
+            for ((f, _), n) in out.on(b, w) {
                 let seen = said.entry(f).or_default();
                 match seen.iter_mut().find(|(v, _)| *v == n) {
                     Some((_, count)) => *count += 1,
@@ -410,10 +411,12 @@ impl Fields {
         out
     }
 
-    /// What a sheet says itself, the cells before the axes.
-    pub fn on(&mut self, b: &Book, w: E) -> Vec<(Fid, Value)> {
+    /// What a sheet says itself, the cells before the axes. With each field is
+    /// whether that is of what was worked out from its totals: a share of them
+    /// is not written like the total that stands beside it.
+    pub fn on(&mut self, b: &Book, w: E) -> Vec<((Fid, bool), Value)> {
         let name = w.get("name").unwrap_or_default();
-        let mut found: IndexMap<Fid, Value> = IndexMap::new();
+        let mut found: IndexMap<(Fid, bool), Value> = IndexMap::new();
         for kind in ["cell", "label"] {
             for x in w.all(&format!("table/style/style-rule[@element='{kind}']/format")) {
                 let Some(f) = field(b, x.get("field")).filter(|_| x.is("attr", "text-format")) else {
@@ -421,7 +424,9 @@ impl Fields {
                 };
                 let dated = b.fields[f].dated();
                 if let Some(n) = number(x.get("value")).filter(|_| !dated) {
-                    found.entry(f).or_insert(n);
+                    let of = first_ref(x.get("field").unwrap_or_default());
+                    let worked = of.is_some_and(|r| re!(r"^(pcto|pcdf|diff|cum|rank|win)[^:]*:").is_match(&r.inner));
+                    found.entry((f, worked)).or_insert(n);
                 } else if let Some(style) = x.some("value").filter(|_| dated) {
                     match day(style) {
                         Some(style) => drop(self.days.entry((name.into(), f)).or_insert(style)),
@@ -454,11 +459,12 @@ impl Sheets {
     /// Have the fields of a sheet written its way where that is not the usual.
     pub fn written_here(&mut self, w: E, pills: &[P]) {
         let name = w.get("name").unwrap_or_default().to_string();
-        let own: HashMap<Fid, Value> = self.fields.on(&self.b, w).into_iter().collect();
+        let own: HashMap<(Fid, bool), Value> = self.fields.on(&self.b, w).into_iter().collect();
         let undrawn = self.undrawn(w, &name);
         for &p in pills {
             let f = self.pills[p].field;
-            if let Some(n) = own.get(&f).filter(|n| self.fields.numbers.get(&f) != Some(*n)) {
+            let worked = own.get(&(f, true)).filter(|_| self.pills[p].work.is_some());
+            if let Some(n) = worked.or(own.get(&(f, false))).filter(|n| self.fields.numbers.get(&f) != Some(*n)) {
                 self.pills[p].number = Some(n.clone());
             }
             self.pills[p].day = self.fields.days.get(&(name.clone(), f)).copied();
@@ -574,6 +580,8 @@ mod tests {
         assert_eq!(of("c\"$\"#,##0.00;-\"$\"#,##0.00"), Some(dollars));
         let short = json!({"decimals": 1, "units": "thousands"});
         assert_eq!(of("n#,##0.0,K;-#,##0.0,K"), Some(short));
+        let millions = json!({"decimals": 1, "units": "millions"});
+        assert_eq!(of("n#,##0,,.0M;-#,##0,,.0M"), Some(millions));
         assert_eq!(of("p0%"), Some(json!({"decimals": 0, "percent": true, "ungrouped": true})));
         assert_eq!(of("n#,##0;(#,##0)"), Some(json!({"decimals": 0, "brackets": true})));
         assert_eq!(of("*yyyy"), None);

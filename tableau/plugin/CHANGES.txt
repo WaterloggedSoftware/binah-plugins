@@ -1,3 +1,13 @@
+1.1
+- Tables that were joined before they went into an extract keep their joins, and the names of their fields. Before, most sheets on them stayed behind.
+- Formulas with MAKEDATE, SPACE, and DATEDIFF in years, quarters, months, hours, minutes or seconds.
+- Fields in a formula do not need brackets around them.
+- INT and FLOAT of a text read the number in it.
+- What floats together on a dashboard comes along, piece by piece. Before, it was left out. What only shows after a click stays behind. Above 50 pieces it needs Binah 0.4.20.
+- Texts on a dashboard say the value of the settings in them.
+- One bar for one number with its value on it comes as a card.
+- A share of a total and the total beside it are each written their own way.
+
 1.0
 - Nothing has to be installed first: neither Python nor the Hyper API.
 - Opens workbooks and reads their data in about half the time.

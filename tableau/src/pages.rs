@@ -372,6 +372,10 @@ impl Pages {
         let layout = tops.first().and_then(|z| self.part(z));
         let mut floating = Vec::new();
         for z in tops.iter().skip(1) {
+            if z.is("hidden-by-user", "true") || !z.all("zone").is_empty() {
+                self.apart(z, &mut floating);
+                continue;
+            }
             let Some(mut p) = self.part(z) else { continue };
             let (mut x, mut y, mut w, h) = bounds(z);
             let text = p.get("text").is_some();
@@ -406,6 +410,62 @@ impl Pages {
             self.s.b.note(format!("On '{}', {count} {what}{more}.", self.name));
         }
         self.out.push(o);
+    }
+
+    /// What is in a floating group, each floating by itself: only single things
+    /// can float here.
+    fn apart(&mut self, z: E, floating: &mut Vec<Value>) {
+        if z.is("hidden-by-user", "true") {
+            *self.missing.entry("hidden part").or_default() += 1;
+            return;
+        }
+        let kids = z.all("zone");
+        if kids.is_empty() {
+            let Some(mut p) = self.part(z) else { return };
+            let (x, y, w, h) = bounds(z);
+            if p.get("text").is_some() && p["look"].get("background").is_none() {
+                p["see_through"] = json!(true);
+            }
+            p["at"] = [x, y, w, h].iter().map(|v| *v as f64 / 100_000.0).collect();
+            floating.push(p);
+            return;
+        }
+        let own = looks::of_zone(z);
+        let under = self.on.last().cloned().unwrap_or_default();
+        self.on.push(own.clone().unwrap_or_else(|| under.clone()));
+        let first = floating.len();
+        kids.into_iter().for_each(|k| self.apart(k, floating));
+        self.on.pop();
+        if let Some(own) = own.filter(|own| *own != under) {
+            for p in &mut floating[first..] {
+                self.paint(p, &own);
+                if let Some(p) = p.as_object_mut() {
+                    p.remove("see_through");
+                }
+            }
+        }
+    }
+
+    /// What a text shows in place of a setting: its value, as it is at the time
+    /// if anything can change it.
+    fn setting_in_text(&mut self, text: &str) -> Option<String> {
+        let r = first_ref(text).filter(|r| r.source == "Parameters")?;
+        let Node::Param(title, _, now) = &**self.s.b.params.get(&format!("[{}]", r.inner))? else {
+            return None;
+        };
+        if self.live.contains(title) {
+            self.s.b.used.insert(title.clone());
+            return Some(format!("{{{}}}", words::name(&format!("Parameters.{title}"))));
+        }
+        let now = now.json()?;
+        let choices = self.s.b.settings.get(title).and_then(|o| o.get("choices")?.as_array());
+        let named = choices.into_iter().flatten().find(|c| c.get("value") == Some(&now));
+        let text = match named.map_or(&now, |c| &c["name"]) {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        // A brace would begin a formula.
+        Some(text.replace('{', "{{"))
     }
 
     /// Where a text goes that lies on a chart. The name of an axis is above the
@@ -589,7 +649,7 @@ impl Pages {
         }
     }
 
-    fn text(&self, z: E) -> Option<Value> {
+    fn text(&mut self, z: E) -> Option<Value> {
         let read = |r: E| {
             // Small and white is there to take up room, not to be read.
             let white = r.get("fontcolor").is_some_and(|c| c.eq_ignore_ascii_case("#ffffff"));
@@ -598,8 +658,9 @@ impl Pages {
                 false => r.text().into(),
             }
         };
-        let how = Lines { on: self.on.last().map(|o| &**o), exact: true, ..Default::default() };
-        let (out, _) = how.read(z, read, |_| None);
+        let on = self.on.last().cloned();
+        let how = Lines { on: on.as_deref(), exact: true, ..Default::default() };
+        let (out, _) = how.read(z, read, |text| self.setting_in_text(text));
         if out.iter().all(|l| words::plain(l).trim().is_empty()) {
             return None;
         }
@@ -883,4 +944,37 @@ pub fn describe(b: Book) -> Res<Value> {
         "dashboards": dashboards,
         "left_out": s.b.said(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_in_a_floating_group_floats_by_itself() {
+        let zone = |id: u8, more: &str, text: &str| {
+            format!("<zone id='{id}' type-v2='text' x='{id}0000' y='0' w='9000' h='9000' {more}><formatted-text><run>{text}</run></formatted-text></zone>")
+        };
+        let (first, second) = (zone(1, "", "of &lt;[Parameters].[P 1]&gt; {x}"), zone(2, "", "b"));
+        let hidden = zone(3, "hidden-by-user='true'", "c");
+        let xml = format!(
+            "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource name='Parameters'>\
+             <column caption='Owner' datatype='string' name='[P 1]' param-domain-type='any' role='measure' \
+             type='nominal' value='&quot;Ann&quot;'/></datasource></datasources><worksheets/><dashboards>\
+             <dashboard name='Page'><zones><zone id='8' type-v2='layout-basic' x='0' y='0' w='100000' h='100000'/>\
+             <zone id='9' type-v2='layout-flow' x='0' y='0' w='50000' h='9000'>{first}{second}{hidden}</zone>\
+             </zones></dashboard></dashboards></workbook>"
+        );
+        let path = std::env::temp_dir().join(format!("floating group {}.twb", std::process::id()));
+        std::fs::write(&path, xml).unwrap();
+        let out = Book::open(&path, false).and_then(describe);
+        std::fs::remove_file(&path).unwrap();
+        let out = out.unwrap();
+        let floating = out["dashboards"][0]["floating"].as_array().unwrap();
+        assert_eq!(floating.len(), 2, "{floating:?}");
+        assert_eq!(floating[1]["at"], json!([0.2, 0.0, 0.09, 0.09]));
+        // No other thing goes by the setting, so it is what it was.
+        assert_eq!(words::plain(&floating[0]["text"][0]).trim(), "of Ann {{x}");
+        assert!(out["left_out"].to_string().contains("1 hidden part."));
+    }
 }

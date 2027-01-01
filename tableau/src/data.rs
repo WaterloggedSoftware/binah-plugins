@@ -61,6 +61,42 @@ fn is_relation(e: &Elem) -> bool {
     e.tag == "relation" || e.tag.ends_with("true...relation")
 }
 
+/// What was joined before it was put into an extract, with the object it is.
+fn joined(ds: E) -> Vec<(Option<&'static str>, E)> {
+    let join = |e: E| e.kids.iter().find(|r| is_relation(r) && r.is("type", "join"));
+    let objects = ds.iter("object");
+    if objects.is_empty() {
+        return ds.one("extract/connection").and_then(join).map(|r| (None, r)).into_iter().collect();
+    }
+    let of = |o: &E| {
+        let within = o.all("properties").into_iter().find(|p| p.is("context", "extract"))?;
+        Some((o.some("id"), join(within)?))
+    };
+    objects.iter().filter_map(of).collect()
+}
+
+/// The tables in a join, the first one first.
+fn leaves(rel: E) -> Vec<E> {
+    if !rel.is("type", "join") {
+        return vec![rel];
+    }
+    rel.kids.iter().filter(|r| is_relation(r)).flat_map(leaves).collect()
+}
+
+/// What a table is called in a join, and in the file.
+fn named(rel: E) -> (String, String) {
+    let table = rel.get("table").unwrap_or_default();
+    let table = table.rsplit_once("].[").map(|(_, t)| format!("[{t}"));
+    let name = rel.get("name").unwrap_or_default();
+    (name.into(), table.map(|t| bare(&t)).unwrap_or_else(|| bare(rel.get("table").unwrap_or_default())))
+}
+
+fn titled(name: &str) -> String {
+    let title = without(re!(r"\.(csv|xlsx?|txt)$"), name).replace('.', " ");
+    let title = title.trim();
+    if title.is_empty() { "Data".into() } else { title.into() }
+}
+
 fn together(op: &'static str, tests: Vec<N>) -> N {
     let all = tests.into_iter().reduce(|a, b| bin(op, a, b));
     all.unwrap_or_else(|| n(Bool(false)))
@@ -199,6 +235,8 @@ pub struct Source {
     /// How tables go together where that is not the usual way.
     pub kinds: HashMap<(Tid, Tid), String>,
     pub levels: Vec<(String, Vec<Fid>)>,
+    /// Tables that were joined into another, which relations go by.
+    within: HashMap<Tid, Tid>,
 }
 
 impl Source {
@@ -640,13 +678,49 @@ impl Book {
                 local.insert((bare(get("parent-name").unwrap_or_default()), remote), name);
             }
         }
-        let alone = found.len() == 1;
+        let wholes = joined(ds);
+        let mut apart = HashSet::new();
+        for (id, rel) in &wholes {
+            let parts: Vec<(String, String)> = leaves(rel).into_iter().map(named).collect();
+            // A table that is joined several times is one of each.
+            if parts.iter().any(|(_, of)| !found.iter().any(|t| t.name == *of)) {
+                continue;
+            }
+            let mut there = HashMap::new();
+            let mut base = None;
+            for (name, of) in parts {
+                let Some(t) = found.iter().find(|t| t.name == of) else { continue };
+                let at = self.tables.len();
+                let base = *base.get_or_insert(at);
+                self.sources[s].within.insert(at, base);
+                let title = unique(&titled(&name), &mut self.titles);
+                self.tables.push(Table {
+                    id: id.filter(|_| at == base).unwrap_or(&name).into(),
+                    key: t.key.clone(),
+                    title,
+                    ..Default::default()
+                });
+                for (raw, ty) in &t.columns {
+                    let own = local.get(&(name.clone(), &**raw)).map(|n| n.to_string());
+                    let own = own.unwrap_or_else(|| match at == base {
+                        true => format!("[{raw}]"),
+                        false => format!("[{raw} ({name})]"),
+                    });
+                    let about = shown.get(&*own).copied();
+                    self.add_to(s, at, Field::column(own, about.as_ref(), ty, at, raw));
+                }
+                self.sources[s].tables.push(at);
+                there.insert(name, at);
+                apart.insert(of);
+            }
+            self.join(s, rel, &there, false)?;
+        }
+        let found: Vec<_> = found.into_iter().filter(|t| !apart.contains(&t.name)).collect();
+        let alone = found.len() == 1 && apart.is_empty();
         for t in found {
             let usual = if alone { &self.sources[s].title } else { &t.name };
             let title = captions.get(&*t.name).copied().flatten().unwrap_or(usual);
-            let title = without(re!(r"\.(csv|xlsx?|txt)$"), title).replace('.', " ");
-            let title = if title.trim().is_empty() { "Data" } else { title.trim() };
-            let title = unique(title, &mut self.titles);
+            let title = unique(&titled(title), &mut self.titles);
             let at = self.tables.len();
             self.tables.push(Table {
                 id: t.name.clone(),
@@ -663,6 +737,73 @@ impl Book {
             self.sources[s].tables.push(at);
         }
         Ok(())
+    }
+
+    /// How the tables of a join go together. Gives back those in it.
+    fn join(&mut self, s: Sid, rel: E, there: &HashMap<String, Tid>, optional: bool) -> Res<Vec<Tid>> {
+        if !rel.is("type", "join") {
+            return Ok(there.get(rel.get("name").unwrap_or_default()).copied().into_iter().collect());
+        }
+        let mut kids = rel.kids.iter().filter(|r| is_relation(r));
+        let (Some(first), Some(second)) = (kids.next(), kids.next()) else {
+            return Ok(Vec::new());
+        };
+        let how = rel.get("join").unwrap_or("inner");
+        let mut left = self.join(s, first, there, optional || matches!(how, "right" | "full"))?;
+        let mut right = self.join(s, second, there, optional || matches!(how, "left" | "full"))?;
+        let all = [&left[..], &right].concat();
+        let mut how = match how {
+            "left" | "inner" | "full" => how,
+            // All rows of the second, and what there is of the first.
+            "right" => {
+                (left, right) = (right, left);
+                "left"
+            }
+            _ => "inner",
+        };
+        let field = |op: &str| {
+            let m = re!(r"^\[(.+?)\]\.\[(.+)\]$").captures(op)?;
+            let fields = &self.tables[*there.get(&m[1])?].fields;
+            fields.iter().copied().find(|f| self.fields[*f].column.as_deref() == Some(&m[2]))
+        };
+        let side = |f: Fid, of: &[Tid]| self.fields[f].table.is_some_and(|t| of.contains(&t));
+        let mut keys = Vec::new();
+        // Anything but this and that being the same cannot be said of a join.
+        let mut plain = !rel.all("clause").is_empty();
+        for e in rel.all("clause//expression") {
+            match e.get("op").unwrap_or_default() {
+                "=" => {
+                    let ends = e.kids.iter().map(|x| field(x.get("op")?)).collect::<Option<Vec<_>>>();
+                    match ends.as_deref() {
+                        Some(&[x, y]) if side(x, &left) && side(y, &right) => keys.push((x, y)),
+                        Some(&[x, y]) if side(y, &left) && side(x, &right) => keys.push((y, x)),
+                        _ => plain = false,
+                    }
+                }
+                op => plain &= op == "AND" || op.starts_with('['),
+            }
+        }
+        let ends = |k: &(Fid, Fid)| Some((self.fields[k.0].table?, self.fields[k.1].table?));
+        let first = keys.first().and_then(ends).filter(|e| plain && keys.iter().all(|k| ends(k) == Some(*e)));
+        let Some((mut a, mut b)) = first else {
+            let names: BTreeSet<String> = all.iter().map(|t| self.tables[*t].title.clone()).collect();
+            self.note(format!("How some of these tables go together: {}.", listed(&names)));
+            return Ok(all);
+        };
+        let mut one = self.is_key(s, b, keys.iter().map(|k| k.1).collect())?;
+        if !one && how == "inner" && self.is_key(s, a, keys.iter().map(|k| k.0).collect())? {
+            (a, b, one) = (b, a, true);
+            keys = keys.into_iter().map(|(x, y)| (y, x)).collect();
+        }
+        // It would leave out rows of a table that keeps all of its own.
+        if optional && how == "inner" {
+            how = "left";
+            let (a, b) = (&self.tables[a].title, &self.tables[b].title);
+            self.note(format!("That '{a}' has only rows with one in '{b}'."));
+        }
+        self.sources[s].links.push(Link { a, b, keys, one });
+        self.sources[s].kinds.insert((a, b), how.into());
+        Ok(all)
     }
 
     /// Its tables as they are in the files that it was made from.
@@ -850,10 +991,20 @@ impl Book {
             for eq in all {
                 let ends = eq.kids.iter().map(|x| self.sources[s].fields.get(x.get("op")?).copied());
                 if let Some([x, y]) = ends.collect::<Option<Vec<_>>>().as_deref() {
-                    keys.push(if self.fields[*x].table == a { (*x, *y) } else { (*y, *x) });
+                    let of = self.fields[*x].table;
+                    let of = of.map(|t| self.sources[s].within.get(&t).copied().unwrap_or(t));
+                    keys.push(if of == a { (*x, *y) } else { (*y, *x) });
                 }
             }
             let (Some(mut a), Some(mut b)) = (a, b) else { continue };
+            // The field can be of a table that was joined into it.
+            if let Some((x, y)) = keys.first()
+                && let (Some(x), Some(y)) = (self.fields[*x].table, self.fields[*y].table)
+                && !self.sources[s].within.is_empty()
+            {
+                (a, b) = (x, y);
+                keys.retain(|(x, y)| self.fields[*x].table == Some(a) && self.fields[*y].table == Some(b));
+            }
             if !seen.insert((a, b)) {
                 continue;
             }
@@ -1741,14 +1892,17 @@ impl Query {
                 }
                 walked.push(l.b);
                 let there = b.reach(s, l.b);
-                if !self.used.iter().any(|t| there.contains(t)) {
+                let inner = b.sources[s].kinds.get(&(l.a, l.b)).is_some_and(|k| k == "inner");
+                // That leaves out rows, whether or not anything of it is asked for.
+                if !inner && !self.used.iter().any(|t| there.contains(t)) {
                     continue;
                 }
                 let (a, c) = (self.alias(b, l.a)?, self.alias(b, l.b)?);
                 let column = |f: Fid| ident(b.fields[f].column.as_deref());
                 let on = l.keys.iter().map(|(x, y)| format!("{a}.{} = {c}.{}", column(*x), column(*y)));
                 let on = on.collect::<Vec<_>>().join(" AND ");
-                out += &format!(" LEFT JOIN {} {c} ON {on}", b.tables[l.b].key);
+                let how = if inner { "JOIN" } else { "LEFT JOIN" };
+                out += &format!(" {how} {} {c} ON {on}", b.tables[l.b].key);
                 joined.push(l.b);
             }
         }

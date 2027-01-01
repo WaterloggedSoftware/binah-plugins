@@ -1132,6 +1132,16 @@ impl Sheets {
             }
         }
         let mut written = if empty_axes { Vec::new() } else { self.label(w, name) };
+        // One bar for one number says nothing by its length, only by its label.
+        if chart == "bar" && !empty_axes && !written.is_empty() && marks.keys().all(|k| matches!(&**k, "label" | "tooltip"))
+            && let [only] = real[..]
+            && self.adds(only)
+        {
+            chart = "card";
+            marks.clear();
+            cols.clear();
+            rows.clear();
+        }
         if chart == "table" && !empty_axes {
             // Text by itself, however many fields it is of.
             let on_all = |tag: &'static str| panes.iter().flat_map(move |p| &p.on).filter(move |(t, _)| t == tag);
