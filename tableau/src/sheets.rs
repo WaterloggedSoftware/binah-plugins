@@ -105,6 +105,8 @@ pub struct Pill {
     pictures_for: Option<String>,
     /// How it is drawn over the number before it.
     over: Option<Value>,
+    /// How its marks look among those of other numbers.
+    style: Option<Value>,
     /// The field that what is worked out from its totals goes along.
     along: Option<Fid>,
     /// How its column of a table looks.
@@ -128,6 +130,13 @@ impl Pane {
     pub fn first(&self, tag: &str) -> Option<P> {
         self.on.iter().find(|(t, _)| t == tag).map(|(_, p)| *p)
     }
+}
+
+/// The share of their room that its bars take up.
+fn thickness(pane: &Pane) -> Option<i64> {
+    let sizes = pane.e.all("style/style-rule[@element='mark']/format").into_iter();
+    let size = sizes.filter(|f| f.is("attr", "size")).filter_map(|f| f.num("value")).next_back();
+    size.map(|size| round(size * THICK).clamp(5, 100))
 }
 
 enum Mark {
@@ -324,6 +333,7 @@ impl Sheets {
             ("along", along),
             ("log", p.log.then_some(json!(true))),
             ("over", p.over.clone()),
+            ("style", p.style.clone()),
             ("colored", p.colored.then_some(json!(true))),
             ("pictures_for", p.pictures_for.as_ref().map(|f| json!({"formula": f}))),
             ("column", (!p.column.is_empty()).then(|| Value::Object(p.column.clone()))),
@@ -460,6 +470,13 @@ impl Sheets {
 
     fn lines<'a>(&mut self, e: E, name: &str, how: Lines<'a>) -> (Vec<Value>, Vec<String>) {
         how.of(e, |t| {
+            if let Some(r) = first_ref(t).filter(|r| r.source == "Parameters") {
+                let F::Node::Param(title, ..) = &**self.b.params.get(&format!("[{}]", r.inner))? else {
+                    return None;
+                };
+                self.b.used.insert(title.clone());
+                return Some(format!("{{{}}}", words::name(&format!("Parameters.{title}"))));
+            }
             let p = self.find(t, name)?;
             Some(self.said(p))
         })
@@ -474,6 +491,7 @@ impl Sheets {
         let mut rows = self.on_shelf(on[1], name);
         let usual: HashMap<P, _> = cols.iter().chain(&rows).map(|p| (*p, self.pills[*p].total)).collect();
         let mut panes = Vec::new();
+        let mut held: Vec<(usize, String, P)> = Vec::new();
         for e in w.all("table/panes/pane") {
             let mark = e.one("mark").and_then(|m| m.get("class")).unwrap_or("Automatic");
             let mut on = Vec::new();
@@ -481,6 +499,7 @@ impl Sheets {
                 let column = x.get("column").unwrap_or_default();
                 let carried = first_ref(column).is_some_and(|r| self.carried.contains(&r.inner));
                 if carried && matches!(&*x.tag, "lod" | "text") && mark != "Polygon" {
+                    held.extend(self.find(column, name).map(|q| (panes.len(), x.tag.clone(), q)));
                     continue;
                 }
                 if let Some(q) = self.find(column, name) {
@@ -490,6 +509,15 @@ impl Sheets {
             let axis = e.some("x-axis-name").or(e.get("y-axis-name"));
             let mark = mark.to_string();
             panes.push(Pane { e, mark, axis, on });
+        }
+        // Dots along one axis are told apart by nothing but that.
+        let all = panes.iter().flat_map(|p| &p.on).map(|(_, q)| q).chain(&cols).chain(&rows);
+        let alone = !all.copied().any(|q| !self.adds(q));
+        let dots = panes.iter().any(|p| p.mark == "Circle" && p.axis.is_some());
+        if alone && dots && !cols.is_empty() | !rows.is_empty() {
+            for (at, tag, q) in held {
+                panes[at].on.push((tag, q));
+            }
         }
         let marked = panes.iter().flat_map(|p| &p.on).filter(|(tag, _)| tag != "lod").map(|(_, q)| *q);
         let seen: Vec<P> = cols.iter().chain(&rows).copied().chain(marked).collect();
@@ -568,7 +596,7 @@ impl Sheets {
         let coloured = o["marks"].get("color").is_some();
         let mut look = looks::of_sheet(w, coloured);
         if let Some(first) = self.first.take().filter(|f| !f.is_empty() && !coloured)
-            && list(&o, "rows").iter().any(|p| p.get("over").is_some())
+            && list(&o, "rows").iter().chain(list(&o, "columns")).any(|p| p.get("over").is_some())
         {
             look.insert("marks".into(), json!(first));
         }
@@ -577,10 +605,21 @@ impl Sheets {
         }
         if chart == "bar" {
             let bars = panes.iter().filter(|p| matches!(&*p.mark, "Bar" | "Automatic"));
-            let sizes = bars.flat_map(|p| p.e.all("style/style-rule[@element='mark']/format"));
-            let mut sizes = sizes.filter(|f| f.is("attr", "size")).filter_map(|f| f.num("value"));
-            if let Some(last) = sizes.next_back() {
-                o.insert("thickness".into(), json!(round(last * THICK).clamp(5, 100)));
+            let last = bars.filter_map(thickness).next_back();
+            if let Some(last) = last {
+                o.insert("thickness".into(), json!(last));
+            }
+            // Nothing is to say what the sheet does already.
+            for shelf in ["rows", "columns"] {
+                for p in o[shelf].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+                    let Some(style) = p.get_mut("style").and_then(Value::as_object_mut) else { continue };
+                    if style.get("thickness").and_then(Value::as_i64) == last {
+                        style.remove("thickness");
+                    }
+                    if style.is_empty() {
+                        p.remove("style");
+                    }
+                }
             }
         }
         let mut filters = Vec::new();
@@ -608,7 +647,7 @@ impl Sheets {
             o.insert("legend".into(), json!(false));
         }
         self.names.insert(name.into());
-        missed::of_sheet(self, w, &o, &panes);
+        missed::of_sheet(self, w, &mut o, &panes);
         self.out.push(o);
         Ok(())
     }
@@ -716,6 +755,41 @@ impl Sheets {
         }
     }
 
+    /// The words of a label say which field, but not whether it is the share of
+    /// one. Where both are there, the one that they are not about has to go.
+    fn meant(&mut self, w: E, name: &str, marks: &mut IndexMap<&'static str, Mark>) {
+        let mut said: Vec<P> = Vec::new();
+        for r in w.iter("customized-label").iter().flat_map(|l| l.iter("run")).flat_map(|r| refs(r.text())) {
+            said.extend(self.find(&r.text, name));
+        }
+        if let Some(Mark::Many(all)) = marks.get_mut("label") {
+            let there = all.clone();
+            all.retain(|p| {
+                let twin = |q: &&P| self.pair(**q) == self.pair(*p) && self.same(**q) != self.same(*p);
+                self.has(&said, *p) || !there.iter().filter(twin).any(|q| self.has(&said, *q))
+            });
+        }
+    }
+
+    /// The date that a field is for every row.
+    fn one_day(&self, text: &str) -> Option<String> {
+        let r = first_ref(text)?;
+        let source = &self.b.sources[*self.b.named.get(&r.source)?];
+        let whole = source.fields.get(&format!("[{}]", r.inner)).copied();
+        let f = self.b.plain(whole.or_else(|| Some(source.taken_apart(&r.inner)?.2))?);
+        match self.b.fields[f].ast.as_deref()? {
+            Date(day) => Some(day.clone()),
+            _ => None,
+        }
+    }
+
+    /// Another number that a line across a single bar is at.
+    fn goal(&mut self, w: E, name: &str, bar: P) -> Option<P> {
+        let [line] = w.iter("reference-line")[..] else { return None };
+        let goal = self.find(line.get("value-column")?, name)?;
+        (self.adds(goal) && self.same(goal) != self.same(bar)).then_some(goal)
+    }
+
     /// The averages and the like that are drawn over a chart.
     fn reference_lines(&mut self, o: &mut O, w: E, name: &str) {
         let there: Vec<_> = list(o, "columns").iter().chain(list(o, "rows")).map(pair).collect();
@@ -793,6 +867,21 @@ impl Sheets {
                 continue;
             }
             let p = self.find(of, name);
+            if p.is_some_and(|p| pair(&o["marks"]["target"]) == self.pair(p)) {
+                continue;
+            }
+            // One date for all of it, on an axis of dates.
+            if let Some(day) = self.one_day(of).filter(|_| chart != "table") {
+                let axis = self.find(e.get("axis-column").unwrap_or_default(), name);
+                if axis.is_some_and(|a| self.of(a).dated() && there.contains(&self.pair(a))) {
+                    let named = e.get("label").filter(|_| e.is("label-type", "custom")).unwrap_or_default();
+                    let plain = Some(named).filter(|n| !n.contains('<')).unwrap_or_default();
+                    let mut line = json!({"kind": "day", "day": day, "name": plain});
+                    line.as_object_mut().into_iter().for_each(|l| l.extend(looks::drawn(w, e)));
+                    lines.push(line);
+                    continue;
+                }
+            }
             let kind = match how {
                 "average" => Some("average"),
                 "median" => Some("median"),
@@ -1012,7 +1101,11 @@ impl Sheets {
                 "table"
             };
         } else {
-            chart = chart_of(&mark).unwrap_or_else(|| {
+            // What the marks of all are by default has nothing to do with those
+            // of each, which are bars with ticks at their ends.
+            let bars = mark == "GanttBar" && !adds.is_empty() && panes.iter().any(|p| p.mark == "Bar");
+            let usual = if bars { Some("bar") } else { chart_of(&mark) };
+            chart = usual.unwrap_or_else(|| {
                 self.b.note(Affects::Looks, format!("On '{name}', marks of the kind '{mark}'. It is a table here."));
                 "table"
             });
@@ -1026,6 +1119,31 @@ impl Sheets {
             cols.retain(|p| self.adds(*p));
             rows.retain(|p| self.adds(*p));
         }
+        // Bars that begin at a date, with what says how long they are.
+        let lasting = panes.iter().filter(|p| p.mark == "GanttBar").find_map(|p| {
+            let (_, size) = p.on.iter().find(|(t, q)| t == "size" && self.adds(*q))?;
+            let from = self.find(p.axis.unwrap_or_default(), name).filter(|q| self.of(*q).dated())?;
+            Some((from, *size))
+        });
+        let lasting = lasting.filter(|(from, _)| self.has(&green, *from));
+        if let Some((from, _)) = lasting {
+            if chart == "table" && mark == "GanttBar" {
+                chart = "bar";
+            }
+            let own = panes.iter().find(|p| p.mark == "GanttBar" && p.on.iter().any(|(t, _)| t == "size"));
+            let bare = own.is_some_and(|own| looks::labelled(own.e) == Some(false));
+            for q in cols.iter().chain(rows.iter()).copied().collect::<Vec<_>>() {
+                if bare && self.same(q) == self.same(from) {
+                    self.pills[q].style = Some(json!({"labels": "none"}));
+                }
+            }
+            // Text at other dates is at the ends of them.
+            let text = panes.iter().filter(|p| p.mark == "Text");
+            let mut text: Vec<P> = text.filter_map(|p| self.find(p.axis.unwrap_or_default(), name)).collect();
+            text.retain(|q| self.same(*q) != self.same(from) && self.has(&green, *q));
+            cols.retain(|q| !self.has(&text, *q));
+            rows.retain(|q| !(self.has(&text, *q) && self.pills[*q].green));
+        }
         let shelved = cols.len() + rows.len();
         if !matches!(chart, "pie" | "treemap" | "bubbles")
             && (cols.is_empty() || rows.is_empty())
@@ -1034,7 +1152,7 @@ impl Sheets {
         {
             chart = "table";
         }
-        if matches!(chart, "bar" | "line" | "area") && adds.is_empty() {
+        if matches!(chart, "bar" | "line" | "area") && adds.is_empty() && lasting.is_none() {
             // The same for every row of a point, so any total will do.
             match rows.iter().find(|p| green.contains(p)).or(green.last()).copied() {
                 Some(v) => {
@@ -1044,7 +1162,7 @@ impl Sheets {
                 None => chart = "table",
             }
         }
-        debug_assert!(chart != "bar" || !adds.is_empty());
+        debug_assert!(chart != "bar" || !adds.is_empty() || lasting.is_some());
 
         let mut marks: IndexMap<&'static str, Mark> = IndexMap::new();
         if chart == "table" {
@@ -1107,6 +1225,9 @@ impl Sheets {
                     put(self, &mut detail, p);
                 }
             }
+            if let Some((_, size)) = lasting.filter(|_| chart == "bar") {
+                marks.insert("length", Mark::One(size));
+            }
             let one = |m: &Mark| if let Mark::One(p) = m { Some(*p) } else { None };
             let split: Vec<P> = marks.values().filter_map(one).collect();
             detail.retain(|p| !self.has(&split, *p));
@@ -1147,6 +1268,9 @@ impl Sheets {
             }
         }
         let mut written = if empty_axes { Vec::new() } else { self.label(w, name) };
+        if !written.is_empty() {
+            self.meant(w, name, &mut marks);
+        }
         // One bar for one number says nothing by its length, only by its label.
         if chart == "bar"
             && !empty_axes
@@ -1154,9 +1278,21 @@ impl Sheets {
             && marks.keys().all(|k| matches!(&**k, "label" | "tooltip"))
             && let [only] = real[..]
             && self.adds(only)
+            && let Some(goal) = self.goal(w, name, only)
+        {
+            // By how far it is from another number it does.
+            chart = "bullet";
+            marks.insert("target", Mark::One(goal));
+        } else if chart == "bar"
+            && !empty_axes
+            && !written.is_empty()
+            && marks.keys().all(|k| matches!(&**k, "label" | "tooltip"))
+            && let [only] = real[..]
+            && self.adds(only)
         {
             chart = "card";
-            marks.clear();
+            // For how the words are to write their numbers.
+            marks.retain(|k, _| *k == "label");
             cols.clear();
             rows.clear();
         }
@@ -1174,6 +1310,10 @@ impl Sheets {
             if alone && (!written.is_empty() || text.len() == 1) {
                 chart = "card";
                 marks = split.into_iter().chain(picture).collect();
+                let numbers: Vec<P> = text.iter().copied().filter(|p| self.adds(*p)).collect();
+                if !numbers.is_empty() {
+                    marks.insert("label", Mark::Many(numbers));
+                }
                 if written.is_empty() {
                     written = vec![json!({"text": self.said(text[0])})];
                 }
@@ -1205,7 +1345,12 @@ impl Sheets {
             o.insert("text".into(), json!(written));
         }
         self.sort(w, name, cols, rows);
-        self.above(w, name, chart, cols, rows, &panes, marks.get("color"));
+        let labels = match marks.get("label") {
+            Some(Mark::Many(all)) => all.clone(),
+            Some(Mark::One(one)) => vec![*one],
+            None => Vec::new(),
+        };
+        self.above(w, name, chart, cols, rows, &panes, marks.get("color"), (&written, &labels));
         let mut logs = Vec::new();
         for e in w.all("table/style/style-rule/encoding").into_iter().filter(|e| e.is("scale", "log")) {
             let q = self.find(e.get("field").unwrap_or_default(), name);
@@ -1244,10 +1389,11 @@ impl Sheets {
         w: E,
         name: &str,
         chart: &str,
-        cols: &[P],
+        cols: &mut Vec<P>,
         rows: &mut Vec<P>,
         panes: &[Pane],
         coloured: Option<&Mark>,
+        (written, labels): (&[Value], &[P]),
     ) {
         self.first = None;
         let mut folded: HashMap<(&str, &str, &str), bool> = HashMap::new();
@@ -1280,93 +1426,158 @@ impl Sheets {
         }
         // Those that only have pictures say where they go, which is seen to.
         let pictures = |own: Option<&&Pane>| own.is_some_and(|p| p.has("shape"));
-        let mut met: Vec<Same> = Vec::new();
-        for (text, nth) in placed("cols") {
-            let Some(p) = self.find(&text, name) else { continue };
-            if !number(self, p) || chart == "table" || !self.has(cols, p) {
-                continue;
-            }
-            let own = drawn.get(&(text.clone(), nth.clone()));
-            if folded.contains_key(&("cols", &*text, &*nth)) && !pictures(own) {
-                let now = if met.contains(&self.same(p)) { "is there once." } else { "has a chart of its own." };
-                let title = self.title(p);
-                let text = format!(
-                    "A number lay over another along the bottom. That can only be done with numbers on Rows here, \
-                     so it {now}"
-                );
-                self.b.each(Affects::Looks, text, format!("{title} on {name}"));
-            }
-            met.push(self.same(p));
-        }
         let names = looks::of_measures(w, self.b.xml);
-        let mut met: Vec<Same> = Vec::new();
-        let mut before: Option<(usize, Option<&Pane>, Option<String>)> = None;
-        for (text, nth) in placed("rows") {
-            let q = self.find(&text, name);
-            let at = q.and_then(|q| rows.iter().position(|r| self.same(*r) == self.same(q) && number(self, *r)));
-            let (Some(q), Some(mut at)) = (q, at) else { continue };
-            let again = met.contains(&self.same(q));
-            met.push(self.same(q));
-            let own = drawn.get(&(text.clone(), nth.clone())).copied();
-            let tint = own.filter(|_| coloured.is_none());
-            let mut tint = tint.and_then(|own| looks::of_marks(own.e).or_else(|| names.get(&text).cloned()));
-            let shared = folded.get(&("rows", &*text, &*nth)).copied();
-            let (Some((under, below, below_tint)), Some(shared)) = (before.clone(), shared) else {
-                if !again {
-                    before = Some((at, own, tint));
+        // With numbers on both, those along the bottom say where the others are.
+        let up = rows.iter().any(|r| number(self, *r));
+        // What is written on them, where there is more than one.
+        let many = cols.iter().chain(rows.iter()).filter(|p| number(self, **p)).count() > 1 || !folded.is_empty();
+        let wording = (many && chart != "table").then(|| json!(written).to_string());
+        let wording = wording.as_deref().map(|text| (text, labels));
+        for place in ["cols", "rows"] {
+            let (shelf, other): (&mut Vec<P>, &[P]) = match place {
+                "cols" => (&mut *cols, &*rows),
+                _ => (&mut *rows, &*cols),
+            };
+            let mut met: Vec<Same> = Vec::new();
+            let mut before: Option<(usize, Option<&Pane>, Option<String>)> = None;
+            for (text, nth) in placed(place) {
+                let q = self.find(&text, name);
+                let at = q.and_then(|q| shelf.iter().position(|r| self.same(*r) == self.same(q) && number(self, *r)));
+                let (Some(q), Some(mut at)) = (q, at) else { continue };
+                let again = met.contains(&self.same(q));
+                met.push(self.same(q));
+                let own = drawn.get(&(text.clone(), nth.clone())).copied();
+                let tint = own.filter(|_| coloured.is_none());
+                let mut tint = tint.and_then(|own| looks::of_marks(own.e).or_else(|| names.get(&text).cloned()));
+                // Those of one colour among others that have those of names.
+                let plain = own.filter(|own| coloured.is_some() && !own.has("color"));
+                tint = tint.or_else(|| plain.map(|own| looks::as_said(own.e).unwrap_or_else(|| USUAL.into())));
+                let shared = folded.get(&(place, &*text, &*nth)).copied();
+                let (Some((under, below, below_tint)), Some(shared)) = (before.clone(), shared) else {
+                    if !again {
+                        let said = own.filter(|_| many && coloured.is_none()).and_then(|own| looks::as_said(own.e));
+                        let ink = said.or_else(|| plain.and(tint.clone()));
+                        self.styled(shelf[at], own, ink.as_deref(), wording);
+                        before = Some((at, own, tint));
+                    }
+                    continue;
+                };
+                if pictures(own.as_ref()) {
+                    continue;
                 }
-                continue;
-            };
-            if pictures(own.as_ref()) {
-                continue;
-            }
-            let kind = own.map_or("Automatic", |p| &p.mark);
-            let kind = if kind == "Automatic" { &panes[0].mark } else { kind };
-            let mut shelved = cols.iter().chain(rows.iter());
-            let how = match kind {
-                "Automatic" if shelved.any(|p| !self.adds(*p) && self.of(*p).dated()) => Some("line"),
-                "Automatic" => Some("bar"),
-                kind => chart_of(kind),
-            };
-            let title = self.title(q);
-            let Some(how) = how.filter(|how| can_lie_over(chart) && can_lie_over(how)) else {
-                if chart != "table" {
-                    let now = if again { "is there once." } else { "has a chart of its own." };
-                    self.b.note(Affects::Looks, format!(
-                        "On '{name}', '{title}' lay over another number. Only bars, lines, areas and dots can do that \
-                         here, so it {now}"
-                    ));
+                if again && self.same(shelf[under]) == self.same(q) {
+                    // The same number, only there to carry its label: one of
+                    // them is enough, and the one that can be seen is it.
+                    let sized = own.is_some_and(|own| own.has("size"));
+                    if own.is_some_and(|own| looks::unseen(own.e) || own.mark == "GanttBar" && !sized || own.mark == "Text") {
+                        self.labelled(shelf[under], own, wording);
+                        continue;
+                    }
+                    if below.is_some_and(|below| looks::unseen(below.e)) {
+                        self.styled(shelf[under], own, plain.and(tint.as_deref()), wording);
+                        self.labelled(shelf[under], below, wording);
+                        before = Some((under, own, tint));
+                        continue;
+                    }
                 }
-                continue;
-            };
-            let mut p = rows[at];
-            if again {
-                p = self.pill(self.pills[p].clone());
-                at = under + 1;
-                rows.insert(at, p);
+                let kind = own.map_or("Automatic", |p| &p.mark);
+                let kind = if kind == "Automatic" { &panes[0].mark } else { kind };
+                let mut shelved = other.iter().chain(shelf.iter());
+                let how = match kind {
+                    "Automatic" if shelved.any(|p| !self.adds(*p) && self.of(*p).dated()) => Some("line"),
+                    // Among dots on one line a bar would hide the others.
+                    "Automatic" if chart == "scatter" && other.is_empty() => Some("scatter"),
+                    "Automatic" => Some("bar"),
+                    kind => chart_of(kind),
+                };
+                let title = self.title(q);
+                let fits = place == "rows" || !up;
+                let Some(how) = how.filter(|how| fits && can_lie_over(chart) && can_lie_over(how)) else {
+                    if chart != "table" {
+                        let now = if again { "is there once." } else { "has a chart of its own." };
+                        self.b.note(Affects::Looks, format!(
+                            "On '{name}', '{title}' lay over another number. Only bars, lines, areas and dots can do that \
+                             here, so it {now}"
+                        ));
+                    }
+                    continue;
+                };
+                let mut p = shelf[at];
+                if again {
+                    p = self.pill(self.pills[p].clone());
+                    at = under + 1;
+                    shelf.insert(at, p);
+                }
+                // A number is as long as itself, whatever its axis was before.
+                let shared = shared || self.same(shelf[under]) == self.same(q);
+                let mut over = json!({"chart": how, "same_axis": shared});
+                if again && names.is_empty() && coloured.is_none() {
+                    // Dots on a line of the same number, both in the usual color.
+                    tint = tint.or(below_tint.clone()).or_else(|| Some(USUAL.into()));
+                }
+                if let Some(tint) = &tint {
+                    over["color"] = json!(tint);
+                }
+                self.pills[p].over = Some(over);
+                self.styled(p, own, None, wording);
+                if again && wording.is_some() {
+                    // Once is enough, and what is in front is what is read.
+                    let silent = |s: &Self, p: P| s.pills[p].style.as_ref().is_some_and(|s| s["labels"] == "none");
+                    if !silent(self, p) {
+                        self.pills[shelf[under]].style.get_or_insert_with(|| json!({}))["labels"] = json!("none");
+                    }
+                }
+                let split = |x: Option<&Pane>| -> HashSet<Same> {
+                    let on = x.map(|x| x.on.iter()).into_iter().flatten();
+                    on.filter(|(t, q)| t == "color" && !self.adds(*q)).map(|(_, q)| self.same(*q)).collect()
+                };
+                if coloured.is_some() && plain.is_none() && split(below).difference(&split(own)).next().is_some() {
+                    self.b.note(
+                        Affects::Looks,
+                        format!("On '{name}', '{title}' was not split by the colors of what it lies over. Here it is."),
+                    );
+                }
+                self.first = self.first.take().or(below_tint);
+                before = Some((at, own, tint));
             }
-            let mut over = json!({"chart": how, "same_axis": shared});
-            if again && names.is_empty() && coloured.is_none() {
-                // Dots on a line of the same number, both in the usual color.
-                tint = tint.or(below_tint.clone()).or_else(|| Some(USUAL.into()));
-            }
-            if let Some(tint) = &tint {
-                over["color"] = json!(tint);
-            }
-            self.pills[p].over = Some(over);
-            let split = |x: Option<&Pane>| -> HashSet<Same> {
-                let on = x.map(|x| x.on.iter()).into_iter().flatten();
-                on.filter(|(t, q)| t == "color" && !self.adds(*q)).map(|(_, q)| self.same(*q)).collect()
-            };
-            if coloured.is_some() && split(below).difference(&split(own)).next().is_some() {
-                self.b.note(
-                    Affects::Looks,
-                    format!("On '{name}', '{title}' was not split by the colors of what it lies over. Here it is."),
-                );
-            }
-            self.first = self.first.take().or(below_tint);
-            before = Some((at, own, tint));
         }
+    }
+
+    /// Have a number carry the labels of another mark of it that is left out.
+    fn labelled(&mut self, p: P, from: Option<&Pane>, wording: Option<(&str, &[P])>) {
+        let (Some(from), Some(wording)) = (from, wording) else { return };
+        if looks::labelled(from.e) == Some(false) || !from.on.iter().any(|(t, q)| t == "text" && self.same(*q) == self.same(p)) {
+            return;
+        }
+        let said = wording.0.contains(&self.said(p));
+        let style = self.pills[p].style.get_or_insert_with(|| json!({}));
+        match style.as_object_mut() {
+            Some(style) if said => drop(style.remove("labels")),
+            _ => style["labels"] = json!("number"),
+        }
+    }
+
+    /// How the marks of one number look, where those of the others look different.
+    fn styled(&mut self, p: P, own: Option<&Pane>, tint: Option<&str>, wording: Option<(&str, &[P])>) {
+        let mut style = O::new();
+        if let (Some(own), Some(wording)) = (own, wording) {
+            let text: Vec<P> = own.on.iter().filter(|(t, _)| t == "text").map(|(_, q)| *q).collect();
+            let usual = wording.1.iter().any(|q| self.same(*q) == self.same(p)) && wording.0.contains(&self.said(p));
+            if !looks::labelled(own.e).unwrap_or(!text.is_empty()) {
+                style.insert("labels".into(), json!("none"));
+            } else if !usual && (self.has(&text, p) || !text.iter().any(|q| self.has(wording.1, *q))) {
+                // Of what is written on other marks, nothing is about these.
+                style.insert("labels".into(), json!("number"));
+            }
+        }
+        let bars = own.filter(|own| matches!(&*own.mark, "Bar" | "Automatic"));
+        if let Some(thick) = bars.and_then(thickness) {
+            style.insert("thickness".into(), json!(thick));
+        }
+        if let Some(tint) = tint {
+            style.insert("color".into(), json!(tint));
+        }
+        self.pills[p].style = (!style.is_empty()).then_some(Value::Object(style));
     }
 
     /// A table made of axes beside each other, one for each column. Fills `rows`

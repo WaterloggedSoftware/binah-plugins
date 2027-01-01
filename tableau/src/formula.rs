@@ -1072,7 +1072,12 @@ pub fn own_inner(b: &mut Book, w: W, of: &N) -> Res<String> {
             let x = o!(x);
             format!("(if {x} < 0 then ceiling({x}) else floor({x}))")
         }
-        ("INT", [x, ..]) if matches!(&**x, Param(_, "text", _)) => format!("floor(number({}))", o!(x)),
+        // For others as well, if they can change with a setting.
+        ("INT", [x, ..]) if !b.held(x).is_empty() && matches!(b.typ(x), Some("text" | "number")) => {
+            let number = b.typ(x) == Some("number");
+            let x = o!(x);
+            if number { format!("whole({x})") } else { format!("whole(number({x}))") }
+        }
         ("SPACE", [x]) => format!("left(\"{}\", {})", " ".repeat(100), o!(x)),
         ("DATEPART", [_, x, ..])
             if matches!(&*part, "year" | "quarter" | "month" | "day" | "hour" | "minute") =>
@@ -1081,6 +1086,15 @@ pub fn own_inner(b: &mut Book, w: W, of: &N) -> Res<String> {
         }
         ("DATETRUNC", [_, x]) if matches!(&*part, "year" | "quarter" | "month" | "day" | "hour") => {
             format!("start_of({}, \"{part}\")", o!(x))
+        }
+        ("DATEADD", [_, by, x, ..])
+            if matches!(&*part, "year" | "quarter" | "month" | "week" | "day") && b.typ(by) == Some("integer") =>
+        {
+            format!("move_date({}, {}, \"{part}\")", o!(x), o!(by))
+        }
+        // From the front only, as there is no counting from the back.
+        ("SPLIT", [x, by, at]) if at.number().is_some_and(|v| v > 0.0) => {
+            format!("piece({}, {}, {})", o!(x), o!(by), o!(at))
         }
         ("DATEDIFF", [_, x, y]) if part == "day" => format!("days_between({}, {})", o!(x), o!(y)),
         ("DATEDIFF", [_, x, y]) if matches!(&*part, "year" | "quarter" | "month") => {

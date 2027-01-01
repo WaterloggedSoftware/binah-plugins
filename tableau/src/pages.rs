@@ -48,6 +48,8 @@ struct Pages {
     wide: i64,
     missing: IndexMap<&'static str, usize>,
     turned: HashMap<&'static str, &'static str>,
+    /// The parts that a button shows and hides.
+    switched: HashSet<String>,
     /// What each part is on, from the page inwards.
     on: Vec<String>,
 }
@@ -89,6 +91,7 @@ impl Pages {
             wide: 0,
             missing: IndexMap::new(),
             turned: HashMap::new(),
+            switched: HashSet::new(),
             on: Vec::new(),
             s,
         }
@@ -367,6 +370,9 @@ impl Pages {
         let empty: E = Box::leak(Box::default());
         let zones = d.one("zones").unwrap_or(empty);
         let all = zones.iter("zone");
+        let there: HashSet<&str> = all.iter().filter_map(|z| z.get("id")).collect();
+        let switched = all.iter().filter_map(|z| z.one("button")).flat_map(switches);
+        self.switched = switched.filter(|id| there.contains(&**id)).collect();
         let named: Vec<E> = all.iter().copied().filter(|z| z.some("name").is_some()).collect();
         if !named.is_empty() && named.iter().all(|z| looks::edge(z) == Some("none")) {
             look.insert("border".into(), json!(false));
@@ -416,7 +422,6 @@ impl Pages {
         o["floating"] = json!(floating);
         for (what, count) in std::mem::take(&mut self.missing) {
             let text = match what {
-                "hidden part" => "Parts of dashboards that were hidden.".to_string(),
                 "button" => "Buttons of dashboards.".to_string(),
                 _ => format!("Parts of dashboards of the kind '{what}'."),
             };
@@ -428,10 +433,39 @@ impl Pages {
     /// What is in a floating group, each floating by itself: only single things
     /// can float here.
     fn apart(&mut self, z: E, floating: &mut Vec<Value>) {
-        if z.is("hidden-by-user", "true") {
-            *self.missing.entry("hidden part").or_default() += 1;
+        let first = floating.len();
+        self.each_apart(z, floating);
+        floating[first..].iter_mut().for_each(|p| self.switch(z, p));
+    }
+
+    /// Have what comes from a zone be hidden if that is, and say which button
+    /// shows it.
+    fn switch(&self, z: E, o: &mut Value) {
+        let group = z.get("id").filter(|id| self.switched.contains(*id));
+        let hidden = z.is("hidden-by-user", "true");
+        if group.is_none() && !hidden {
             return;
         }
+        let mut holds = false;
+        for key in ["beside", "stacked"] {
+            for inner in o.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                holds = true;
+                self.switch(z, inner);
+            }
+        }
+        if holds {
+            return;
+        }
+        if hidden {
+            o["hidden"] = json!(true);
+        }
+        // One inside another goes by its own.
+        if let Some(group) = group.filter(|_| o.get("group").is_none()) {
+            o["group"] = json!(group);
+        }
+    }
+
+    fn each_apart(&mut self, z: E, floating: &mut Vec<Value>) {
         let kids = z.all("zone");
         if kids.is_empty() {
             let Some(mut p) = self.part(z) else { return };
@@ -446,6 +480,13 @@ impl Pages {
         let own = looks::of_zone(z);
         let under = self.on.last().cloned().unwrap_or_default();
         self.on.push(own.clone().unwrap_or_else(|| under.clone()));
+        // It comes over what is there, which would be seen between its parts.
+        if let Some(own) = own.as_ref().filter(|_| z.get("id").is_some_and(|id| self.switched.contains(id))) {
+            let (x, y, w, h) = bounds(z);
+            let at: Value = [x, y, w, h].iter().map(|v| *v as f64 / 100_000.0).collect();
+            let edge = looks::edge(z).is_some_and(|e| e != "none");
+            floating.push(json!({"text": " ", "at": at, "look": {"background": own, "border": edge}}));
+        }
         let first = floating.len();
         kids.into_iter().for_each(|k| self.apart(k, floating));
         self.on.pop();
@@ -510,6 +551,7 @@ impl Pages {
         let out = self.inside(z);
         self.on.pop();
         let mut out = out?;
+        self.switch(z, &mut out);
         // Of a sheet, its own is on top. What holds others gives them its.
         if let Some(own) = own.filter(|own| *own != under) {
             self.paint(&mut out, &own);
@@ -561,14 +603,14 @@ impl Pages {
                 let mut o = self.s.here(self.s.pills[p].field);
                 let source = self.s.b.named.values().find(|s| self.s.b.sources[**s].tables.contains(&table))?;
                 o["source"] = json!(self.s.b.sources[*source].title);
-                return Some(json!({"filter": o}));
+                return Some(json!({"filter": o, "titled": !z.is("show-title", "false"), "called": called(z)}));
             }
             (Some("paramctrl"), _) => {
                 let r = first_ref(z.get("param").unwrap_or_default())?;
                 let held = self.s.b.params.get(&format!("[{}]", r.inner))?;
                 let Node::Param(title, ..) = &**held else { return None };
                 if self.live.contains(title) {
-                    return Some(json!({"parameter": title}));
+                    return Some(json!({"parameter": title, "titled": !z.is("show-title", "false"), "called": called(z)}));
                 }
                 self.dead.insert(title.clone());
                 return None;
@@ -583,6 +625,7 @@ impl Pages {
             Some("bitmap") if self.s.b.image(picture) => return Some(json!({"picture": picture})),
             Some("bitmap") => "picture",
             Some("dashboard-object") => "button",
+            Some("web") if re!("^(?i)https?://").is_match(picture) => return Some(json!({"web": picture})),
             Some("web") => "web page",
             _ => return None,
         };
@@ -590,8 +633,18 @@ impl Pages {
         None
     }
 
-    /// One that leads to something that is there.
-    fn button(&self, b: E) -> Option<Value> {
+    /// One that leads to something that is there, or shows and hides it.
+    fn button(&mut self, b: E) -> Option<Value> {
+        let shown: Vec<String> = switches(b).filter(|id| self.switched.contains(id)).collect();
+        if !shown.is_empty() {
+            let said = b.iter("caption").first().map_or("", |c| c.text()).trim().to_string();
+            let mut o = json!({"button": said, "switches": shown});
+            let pictures: Vec<&str> = b.iter("image-path").iter().map(|p| p.text().trim()).collect();
+            if let Some(picture) = pictures.into_iter().find(|p| self.s.b.image(p)) {
+                o["picture"] = json!(picture);
+            }
+            return Some(o);
+        }
         let action = re!(r#"^tabdoc:goto-sheet window-id="(.*?)""#).captures(b.get("action")?)?;
         let to = *self.windows.get(&action[1])?;
         if !self.at.contains_key(to) && !self.s.names.contains(to) {
@@ -683,6 +736,14 @@ impl Pages {
         }
         Some(o)
     }
+}
+
+/// The zones that a button shows and hides.
+fn switches(b: E) -> impl Iterator<Item = String> + use<> {
+    let action = b.text_at("toggle-action");
+    let ids = re!(r"zone-ids=\[([0-9, ]*)\]").captures(action).map_or(String::new(), |m| m[1].to_string());
+    let ids: Vec<String> = ids.split(',').map(|id| id.trim().to_string()).filter(|id| !id.is_empty()).collect();
+    ids.into_iter()
 }
 
 /// Lay out boxes by cutting between them, one way and then the other.
@@ -937,9 +998,9 @@ pub fn describe(b: Book) -> Res<Value> {
         }
     }
     missed::of_sources(&mut s);
-    s.b.note(Affects::Looks, "Lines, borders, spacing and text sizes of the original.");
-    if s.fields.dates {
-        s.b.note(Affects::Looks, "The way that some dates were written.");
+    s.b.note(Affects::Known, "Lines, borders, spacing and text sizes: they are like those of other sheets here.");
+    for name in std::mem::take(&mut s.fields.dates) {
+        s.b.each(Affects::Looks, "The way that some dates were written on {}.", &name);
     }
     let all = s.b.named.values().flat_map(|at| s.b.sources[*at].fields.values());
     let texts: String = all.map(|f| s.text_of(*f)).collect();
@@ -947,7 +1008,20 @@ pub fn describe(b: Book) -> Res<Value> {
         s.b.settings.iter().filter(|(title, _)| {
             s.b.used.contains(*title) || texts.contains(&words::name(&format!("Parameters.{title}")))
         });
-    let needed: Vec<&Value> = needed.map(|(_, o)| o).collect();
+    let mut needed: Vec<Value> = needed.map(|(_, o)| o.clone()).collect();
+    for o in &mut needed {
+        // Its choices are what a field has at the time.
+        let of = o["name"].as_str().and_then(|title| s.b.lists.get(title)).and_then(|of| first_ref(of));
+        let found = of.and_then(|r| {
+            let source = &s.b.sources[*s.b.named.get(&r.source)?];
+            let field = *source.fields.get(&format!("[{}]", r.inner))?;
+            s.b.fields[field].settled().then(|| (s.here(field), source.title.clone()))
+        });
+        if let Some((mut list, source)) = found {
+            list["source"] = json!(source);
+            o["list_from"] = list;
+        }
+    }
     Ok(json!({
         "title": s.b.path.file_stem().unwrap_or_default().to_string_lossy(),
         "look": looks::of_book(s.b.xml),
@@ -959,6 +1033,14 @@ pub fn describe(b: Book) -> Res<Value> {
         "left_out": s.b.said(),
         "missing": s.b.missing(),
     }))
+}
+
+/// What was written above a filter or a setting, if that is not its name.
+fn called(z: E) -> Option<String> {
+    let text = z.one("formatted-text").filter(|_| z.is("custom-title", "true"))?;
+    let said: String = text.iter("run").iter().map(|r| r.text()).collect();
+    // A field in it is not known by then.
+    Some(said.trim().replace('\u{c6}', "")).filter(|t| !t.is_empty() && !t.contains('<'))
 }
 
 #[cfg(test)]
@@ -980,7 +1062,9 @@ mod tests {
              type='nominal' value='&quot;Ann&quot;'/></datasource></datasources><worksheets/><dashboards>\
              <dashboard name='Page'><zones><zone id='8' type-v2='layout-basic' x='0' y='0' w='100000' h='100000'/>\
              <zone id='9' type-v2='layout-flow' x='0' y='0' w='50000' h='9000'>{first}{second}{hidden}</zone>\
-             </zones></dashboard></dashboards></workbook>"
+             <zone id='5' type-v2='dashboard-object' x='90000' y='0' w='2000' h='2000'><button action=''>\
+             <toggle-action>tabdoc:toggle-button-click-action window-id=\"{{A}}\" zone-id=\"5\" zone-ids=[3, 77]\
+             </toggle-action></button></zone></zones></dashboard></dashboards></workbook>"
         );
         let path = std::env::temp_dir().join(format!("floating group {}.twb", std::process::id()));
         std::fs::write(&path, xml).unwrap();
@@ -988,11 +1072,13 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let out = out.unwrap();
         let floating = out["dashboards"][0]["floating"].as_array().unwrap();
-        assert_eq!(floating.len(), 2, "{floating:?}");
+        assert_eq!(floating.len(), 4, "{floating:?}");
+        assert!(floating[2]["hidden"] == true && floating[2]["group"] == "3" && floating[1].get("hidden").is_none());
+        // Only what is there.
+        assert_eq!(floating[3]["switches"], json!(["3"]));
         assert_eq!(floating[1]["at"], json!([0.2, 0.0, 0.09, 0.09]));
         // No other thing goes by the setting, so it is what it was.
         assert_eq!(words::plain(&floating[0]["text"][0]).trim(), "of Ann {{x}");
-        assert!(out["left_out"].to_string().contains("that were hidden. '1 on Page'"));
     }
 
     #[test]

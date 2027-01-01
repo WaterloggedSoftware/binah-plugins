@@ -3,11 +3,11 @@
 
 use crate::data::{Affects, State};
 use crate::re;
-use crate::sheets::{O, Pane, Sheets, first_ref, list, pair};
-use crate::words;
+use crate::sheets::{O, P, Pane, Sheets, first_ref, list, pair, pushed, refs};
+use crate::{looks, words};
 use crate::xml::E;
 use indexmap::{IndexMap, IndexSet};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 pub fn listed<T: AsRef<str>>(names: impl IntoIterator<Item = T>) -> String {
@@ -83,8 +83,8 @@ fn texts(v: &Value, out: &mut String) {
 }
 
 /// `o` is the sheet as it was brought over.
-pub fn of_sheet(s: &mut Sheets, w: E, o: &O, panes: &[Pane]) {
-    let name = o["name"].as_str().unwrap_or_default();
+pub fn of_sheet(s: &mut Sheets, w: E, o: &mut O, panes: &[Pane]) {
+    let name = &o["name"].as_str().unwrap_or_default().to_string();
     if o.contains_key("rings") {
         if !list(o, "rows").iter().any(|p| p["colored"] == true) {
             s.b.note(Affects::Looks, format!("The colors of the names around '{name}'."));
@@ -97,7 +97,7 @@ pub fn of_sheet(s: &mut Sheets, w: E, o: &O, panes: &[Pane]) {
     let under: Vec<_> = under.map(|(_, p)| s.at(s.pills[*p].field)).collect();
     let only = o["marks"]["picture"].get("pictures_for").is_some() && under.len() > 1;
     let covered: HashSet<_> = under.into_iter().filter(|_| only).collect();
-    let chart = o["chart"].as_str().unwrap_or_default();
+    let chart = &*o["chart"].as_str().unwrap_or_default().to_string();
     let mut shelved = list(o, "rows").iter().chain(list(o, "columns"));
     let some = |v: &Value| v.as_array().is_some_and(|l| !l.is_empty());
     let own = chart == "table" && shelved.any(|p| some(&p["column"]["text"]));
@@ -109,24 +109,64 @@ pub fn of_sheet(s: &mut Sheets, w: E, o: &O, panes: &[Pane]) {
     }
     let have: HashSet<_> = shown(o).into_iter().map(pair).collect();
     let labels = o["marks"]["label"].as_array();
-    let label: HashSet<_> = labels.into_iter().flatten().map(pair).collect();
+    let mut label: HashSet<_> = labels.into_iter().flatten().map(pair).collect();
+    // Numbers that are written on their own marks.
+    let shelves = list(o, "rows").iter().chain(list(o, "columns"));
+    label.extend(shelves.filter(|p| p["style"]["labels"] == "number").map(pair));
     // What was written has whatever it needs.
     let mut told = String::new();
     for key in ["text", "hover"] {
         o.get(key).into_iter().for_each(|v| texts(v, &mut told));
     }
-    let on = panes.iter().flat_map(|p| &p.on).map(|(tag, p)| (&**tag, s.at(s.pills[*p].field)));
-    let on = on.filter(|(_, (f, t))| !told.contains(&words::name(&format!("{t}.{f}"))));
+    let hidden = |p: &Pane, tag: &str| tag == "text" && looks::labelled(p.e) == Some(false);
+    let on = panes.iter().flat_map(|p| p.on.iter().filter(move |(tag, _)| !hidden(p, tag)));
+    let on = on.map(|(tag, p)| (&**tag, s.at(s.pills[*p].field), *p));
+    let on = on.filter(|(_, (f, t), _)| !told.contains(&words::name(&format!("{t}.{f}"))));
     let on: Vec<_> = on.collect();
     let gone = |tag: &str, f| !matches!(tag, "shape" | "lod" | "text") && !have.contains(f) && !covered.contains(f);
-    let mut lost: Vec<&str> = on.iter().filter(|(tag, f)| gone(tag, f)).map(|(_, f)| &*f.0).collect();
+    let mut lost: Vec<_> = on.iter().filter(|(tag, f, _)| gone(tag, f)).collect();
     if chart != "table" {
-        lost.extend(on.iter().filter(|(tag, f)| *tag == "text" && !label.contains(f)).map(|(_, f)| &*f.0));
+        lost.extend(on.iter().filter(|(tag, f, _)| *tag == "text" && !label.contains(f)));
+        // Nothing was seen there of what the text for it leaves out.
+        let tips = w.iter("customized-tooltip");
+        let mut said: HashSet<(String, String)> = HashSet::new();
+        for r in tips.iter().flat_map(|t| t.iter("run")).flat_map(|r| refs(r.text())) {
+            said.extend(s.find(&r.text, name).map(|p| s.at(s.pills[p].field)));
+        }
+        lost.retain(|(tag, f, _)| *tag != "tooltip" || tips.is_empty() || said.contains(f));
+        // Pointing at a mark tells them.
+        {
+            let mut more: IndexMap<_, _> = IndexMap::new();
+            for (tag, f, p) in lost.iter().filter(|(_, f, _)| !have.contains(f)) {
+                more.entry(f.clone()).or_insert((*tag, *p));
+            }
+            lost.retain(|(tag, f, _)| matches!(*tag, "color" | "size") || !more.contains_key(f));
+            let more: Vec<P> = more.into_values().map(|(_, p)| p).collect();
+            match o.get_mut("hover").map(|h| &mut h["text"]) {
+                Some(Value::Array(lines)) => {
+                    let line = |p: &P| json!({"text": format!("{}: {}", s.title(*p), s.said(*p))});
+                    lines.extend(more.iter().map(line));
+                }
+                // It was to say nothing at all.
+                Some(_) => {}
+                None => {
+                    let more: Vec<Value> = more.iter().map(|p| s.out(*p)).collect();
+                    if let Some(marks) = o.get_mut("marks").and_then(Value::as_object_mut) {
+                        more.into_iter().for_each(|p| pushed(marks, "tooltip", p));
+                    }
+                }
+            }
+        }
     }
+    let lost: Vec<&str> = lost.into_iter().map(|(_, f, _)| &*f.0).collect();
     if !lost.is_empty() {
         s.b.each(
             Affects::Looks,
-            "The chart showed these fields as well. There is no place for them here.",
+            if chart == "table" {
+                "The chart showed these fields as well. There is no place for them here."
+            } else {
+                "The colors or sizes by these fields, of some of the marks. Pointing at a mark tells them."
+            },
             format!(
                 "{} on {name}",
                 lost.iter().collect::<IndexSet<_>>().into_iter().copied().collect::<Vec<_>>().join(", ")

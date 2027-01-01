@@ -319,6 +319,8 @@ pub struct Book {
     notes: IndexMap<String, Affects>,
     grouped: HashMap<String, IndexSet<String>>,
     pub params: HashMap<String, N>,
+    /// The fields that the choices of some settings are from, by their titles.
+    pub lists: HashMap<String, String>,
     pub settings: IndexMap<String, Value>,
     /// Settings that something other than a formula goes by.
     pub used: HashSet<String>,
@@ -381,6 +383,7 @@ impl Book {
             notes: Default::default(),
             grouped: Default::default(),
             params: Default::default(),
+            lists: Default::default(),
             settings: Default::default(),
             used: Default::default(),
             fields: Vec::new(),
@@ -581,6 +584,11 @@ impl Book {
         match self.setting_of(c, &title) {
             Ok((node, o)) => {
                 self.params.insert(name.into(), node);
+                // Newer versions write what the attribute is for before its name.
+                let from = c.attrs.iter().find(|(n, _)| n.ends_with("source-field")).map(|(_, v)| v.clone());
+                if let Some(from) = from.filter(|_| o.get("choices").is_none()) {
+                    self.lists.insert(title.clone(), from);
+                }
                 self.settings.insert(title, o);
             }
             Err(_) => self.note(Affects::Use, format!("The setting '{title}'.")),

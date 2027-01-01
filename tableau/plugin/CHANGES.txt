@@ -1,3 +1,15 @@
+1.3
+- This version needs Binah 0.4.30.
+- Settings for a period, buttons, and parts of a dashboard that are shown and hidden work.
+- Numbers that lie over each other along the bottom stay one chart, each with its own color, thickness and label. Before, each had a chart of its own.
+- Bars that begin at a date and last a number of days come as a timeline, with the line for today.
+- A single bar with a line for another number keeps the line.
+- Sheets of bars with ticks at their ends are bars, and no longer tables.
+- Fields that only a label or the text on pointing at a mark had are told when pointing at it.
+- A label with the share of a total and the total itself shows the one it is about.
+- Totals in the text of a card follow the filters that they followed.
+- Dates such as 31-Dec-26 are written that way.
+
 1.2
 - A filter whose condition is a field of yes and no comes along. Before, it was left out, and the sheet showed more rows than it did.
 - What could not be brought over is said by what it affects, and once for all sheets that it is about. Binah 0.4.27 shows what can change a number first.

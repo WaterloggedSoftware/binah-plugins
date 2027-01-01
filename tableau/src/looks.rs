@@ -107,6 +107,21 @@ pub fn of_marks(pane: E) -> Option<String> {
     if_readable(mark_colour(pane), None)
 }
 
+/// Whether anything is to be written on its marks, if it says so.
+pub fn labelled(pane: E) -> Option<bool> {
+    say(&rules(pane, OF_ALL), "mark", "mark-labels-show").map(|v| v == "true")
+}
+
+/// Whether its marks are there only for the room or the labels they make.
+pub fn unseen(pane: E) -> bool {
+    say(&rules(pane, OF_ALL), "mark", "mark-transparency") == Some("0")
+}
+
+/// The same however pale it is, for what others lie on.
+pub fn as_said(pane: E) -> Option<String> {
+    mark_colour(pane)
+}
+
 /// The colours of numbers that are told apart by them, by what each is called
 /// on an axis.
 pub fn of_measures(w: E, xml: E) -> HashMap<String, String> {
@@ -234,6 +249,10 @@ fn day(text: &str) -> Option<&'static str> {
         "mm/dd/yyyy" | "m/d/yyyy" => "slashes",
         "dd/mm/yyyy" | "d/m/yyyy" => "slashes_day_first",
         "yyyy-mm-dd" => "plain",
+        "d mmm yyyy" | "dd mmm yyyy" => "short_day_first",
+        "dd.mm.yyyy" | "d.m.yyyy" => "dots",
+        "dd-mmm-yyyy" | "d-mmm-yyyy" | "mmm-yyyy" => "dashes",
+        "dd-mmm-yy" | "d-mmm-yy" | "mmm-yy" => "short_dashes",
         _ => return None,
     })
 }
@@ -302,7 +321,7 @@ pub struct Fields {
     pub shades: HashMap<Fid, Map<String, Value>>,
     numbers: HashMap<Fid, Value>,
     /// Whether the way that some dates were written is lost.
-    pub dates: bool,
+    pub dates: Vec<String>,
     /// How dates are written, by sheet, and those of whole fields.
     pub days: HashMap<(String, Fid), &'static str>,
     pub day_of: HashMap<Fid, &'static str>,
@@ -430,7 +449,8 @@ impl Fields {
                 } else if let Some(style) = x.some("value").filter(|_| dated) {
                     match day(style) {
                         Some(style) => drop(self.days.entry((name.into(), f)).or_insert(style)),
-                        None => self.dates = true,
+                        None if self.dates.iter().any(|n| n == name) => {}
+                        None => self.dates.push(name.into()),
                     }
                 }
             }
