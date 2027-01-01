@@ -1,6 +1,6 @@
 //! Dashboards, and the workbook as a whole.
 
-use crate::data::{Book, Fid, Sid, State, full, plain_text};
+use crate::data::{Affects, Book, Fid, Sid, State, full, plain_text};
 use crate::formula::{self as F, Node, Res, children};
 use crate::looks::{self, whole};
 use crate::missed::{self, listed, shown};
@@ -99,7 +99,10 @@ impl Pages {
         for d in self.s.b.xml.all("dashboards/dashboard") {
             if d.is("type", "storyboard") {
                 let name = d.get("name").unwrap_or_default();
-                self.s.b.note(format!("The story '{name}'. Its sheets and dashboards are there by themselves."));
+                self.s.b.note(
+                    Affects::Known,
+                    format!("The story '{name}'. Its sheets and dashboards are there by themselves."),
+                );
             } else {
                 self.page(d);
             }
@@ -110,15 +113,20 @@ impl Pages {
             }
             let shelves = worksheet(&self.s.b, &name).map(|w| [w.text_at("table/rows"), w.text_at("table/cols")]);
             let lost = shelves.into_iter().flatten().flat_map(refs).any(|r| {
-                self.s.b.named.contains_key(&r.source) && !r.inner.contains("(generated)") && self.set_field(&r.text).is_none()
+                self.s.b.named.contains_key(&r.source)
+                    && !r.inner.contains("(generated)")
+                    && self.set_field(&r.text).is_none()
             });
-            self.s.b.note(match lost {
-                true => format!("The sheet '{name}', whose fields are in none of the tables."),
-                false => format!("The sheet '{name}', which has no data on it or is only there to be clicked."),
-            });
+            self.s.b.note(
+                Affects::Use,
+                match lost {
+                    true => format!("The sheet '{name}', whose fields are in none of the tables."),
+                    false => format!("The sheet '{name}', which has no data on it or is only there to be clicked."),
+                },
+            );
         }
         for title in std::mem::take(&mut self.dead) {
-            self.s.b.note(format!("The setting '{title}'. All that it changed is something that is not here."));
+            self.s.b.each(Affects::Use, "Settings that only changed something that is not here.", title);
         }
     }
 
@@ -183,7 +191,7 @@ impl Pages {
             }
             let f = self.set_field(&from).filter(|f| self.s.b.fields[*f].settled() && !self.s.b.totals(*f));
             let Some(f) = f else {
-                self.s.b.note(format!("On '{}', a click on '{name}' that changes '{title}'.", self.name));
+                self.s.b.note(Affects::Use, format!("On '{}', a click on '{name}' that changes '{title}'.", self.name));
                 continue;
             };
             // What was clicked is known by what is on the sheet.
@@ -203,7 +211,7 @@ impl Pages {
             }
             if hide {
                 let text = format!("A way to hide '{}' on {{}}. It is only there because a click uses it.", own.0);
-                self.s.b.each(text, name);
+                self.s.b.each(Affects::Known, text, name);
             }
             o["sets"][title] = json!(own.0);
         }
@@ -392,7 +400,8 @@ impl Pages {
         }
         if let Some(mut layout) = layout {
             // Empty room that something floats in is there for that.
-            let filled = tops[0].iter("zone").into_iter().filter(|z| z.some("name").is_some() || z.is("type-v2", "text"));
+            let filled =
+                tops[0].iter("zone").into_iter().filter(|z| z.some("name").is_some() || z.is("type-v2", "text"));
             let filled: Vec<Box4> = filled.map(bounds).collect();
             let low = filled.iter().map(|b| b.1 + b.3).max().unwrap_or(100_000);
             let top = filled.iter().map(|b| b.1).min().unwrap_or(0);
@@ -406,8 +415,12 @@ impl Pages {
         }
         o["floating"] = json!(floating);
         for (what, count) in std::mem::take(&mut self.missing) {
-            let more = if count > 1 { "s" } else { "" };
-            self.s.b.note(format!("On '{}', {count} {what}{more}.", self.name));
+            let text = match what {
+                "hidden part" => "Parts of dashboards that were hidden.".to_string(),
+                "button" => "Buttons of dashboards.".to_string(),
+                _ => format!("Parts of dashboards of the kind '{what}'."),
+            };
+            self.s.b.each(Affects::Use, text, format!("{count} on {}", self.name));
         }
         self.out.push(o);
     }
@@ -780,7 +793,7 @@ impl Sheets {
         }
         let some = |name: &String| some.contains(&**name);
         let out: HashSet<Fid> = used.iter().filter(|(name, _)| some(name)).flat_map(|(_, f)| f).copied().collect();
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         for (o, (name, used)) in self.out.iter().zip(&used) {
             let total = |f: Fid| self.text_of(f).contains(F::UNFILTERED);
             let totals = used.iter().filter(|f| out.contains(*f) && total(**f));
@@ -794,7 +807,7 @@ impl Sheets {
                 ));
             }
         }
-        notes.into_iter().for_each(|n| self.b.note(n));
+        notes.into_iter().for_each(|n| self.b.note(Affects::Numbers, n));
         out
     }
 
@@ -885,9 +898,9 @@ impl Sheets {
                 "on": on.collect::<Vec<_>>(),
             })
         });
-        let levels = s.levels.iter().map(|(name, fields)| {
-            json!({"name": name, "fields": fields.iter().map(|f| self.here(*f)).collect::<Vec<_>>()})
-        });
+        let levels = s.levels.iter().map(
+            |(name, fields)| json!({"name": name, "fields": fields.iter().map(|f| self.here(*f)).collect::<Vec<_>>()}),
+        );
         json!({
             "name": s.title,
             "settings": {"path": full(&self.b.path)},
@@ -919,20 +932,21 @@ pub fn describe(b: Book) -> Res<Value> {
             let said = format!("'{}': {why}.", field.title);
             // Not again, if a sheet that it is on said so.
             if !s.b.noted(&said) {
-                s.b.note(format!("The calculated field {said}"));
+                s.b.note(Affects::Numbers, format!("The calculated field {said}"));
             }
         }
     }
     missed::of_sources(&mut s);
-    s.b.note("Lines, borders, spacing and text sizes of the original.");
+    s.b.note(Affects::Looks, "Lines, borders, spacing and text sizes of the original.");
     if s.fields.dates {
-        s.b.note("The way that some dates were written.");
+        s.b.note(Affects::Looks, "The way that some dates were written.");
     }
     let all = s.b.named.values().flat_map(|at| s.b.sources[*at].fields.values());
     let texts: String = all.map(|f| s.text_of(*f)).collect();
-    let needed = s.b.settings.iter().filter(|(title, _)| {
-        s.b.used.contains(*title) || texts.contains(&words::name(&format!("Parameters.{title}")))
-    });
+    let needed =
+        s.b.settings.iter().filter(|(title, _)| {
+            s.b.used.contains(*title) || texts.contains(&words::name(&format!("Parameters.{title}")))
+        });
     let needed: Vec<&Value> = needed.map(|(_, o)| o).collect();
     Ok(json!({
         "title": s.b.path.file_stem().unwrap_or_default().to_string_lossy(),
@@ -943,6 +957,7 @@ pub fn describe(b: Book) -> Res<Value> {
         "sheets": s.out,
         "dashboards": dashboards,
         "left_out": s.b.said(),
+        "missing": s.b.missing(),
     }))
 }
 
@@ -953,7 +968,9 @@ mod tests {
     #[test]
     fn what_is_in_a_floating_group_floats_by_itself() {
         let zone = |id: u8, more: &str, text: &str| {
-            format!("<zone id='{id}' type-v2='text' x='{id}0000' y='0' w='9000' h='9000' {more}><formatted-text><run>{text}</run></formatted-text></zone>")
+            format!(
+                "<zone id='{id}' type-v2='text' x='{id}0000' y='0' w='9000' h='9000' {more}><formatted-text><run>{text}</run></formatted-text></zone>"
+            )
         };
         let (first, second) = (zone(1, "", "of &lt;[Parameters].[P 1]&gt; {x}"), zone(2, "", "b"));
         let hidden = zone(3, "hidden-by-user='true'", "c");
@@ -975,6 +992,56 @@ mod tests {
         assert_eq!(floating[1]["at"], json!([0.2, 0.0, 0.09, 0.09]));
         // No other thing goes by the setting, so it is what it was.
         assert_eq!(words::plain(&floating[0]["text"][0]).trim(), "of Ann {{x}");
-        assert!(out["left_out"].to_string().contains("1 hidden part."));
+        assert!(out["left_out"].to_string().contains("that were hidden. '1 on Page'"));
+    }
+
+    #[test]
+    fn a_filter_that_is_a_field_of_yes_and_no_keeps_where_it_holds() {
+        let filter = |expression: &str, member: &str| {
+            format!(
+                "<filter class='categorical' column='[data].[none:Open:nk]'><groupfilter expression='{expression}' \
+                 function='filter'><groupfilter function='member' level='[none:Open:nk]' member='{member}'/>\
+                 </groupfilter></filter>"
+            )
+        };
+        let sheet = |name: &str, filter: String| {
+            format!(
+                "<worksheet name='{name}'><table><view>{filter}</view><panes><pane><mark class='Bar'/></pane></panes>\
+                 <rows>[data].[none:Stage:nk]</rows><cols/></table></worksheet>"
+            )
+        };
+        let sheets = [
+            sheet("Held", filter("[Open]", "true")),
+            sheet("Other", filter("[Stage] = &quot;Won&quot;", "true")),
+            sheet("Never", filter("[Open]", "false")),
+        ];
+        let folder = std::env::temp_dir().join(format!("yes and no {}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("data.csv"), "Stage\nWon\n").unwrap();
+        let xml = format!(
+            "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource name='data' caption='Data'>\
+             <connection class='federated'><named-connections><named-connection name='n'><connection class='textscan' \
+             directory='{}' filename='data.csv'/></named-connection></named-connections><relation connection='n' \
+             name='data.csv' table='[data#csv]' type='table'><columns header='yes' separator=','><column \
+             datatype='string' name='Stage' ordinal='0'/></columns></relation></connection>\
+             <column caption='Is Open' datatype='boolean' name='[Open]' role='dimension' type='nominal'><calculation \
+             class='tableau' formula='[Stage] = &quot;Open&quot;'/></column></datasource></datasources>\
+             <worksheets>{}</worksheets></workbook>",
+            folder.display(),
+            sheets.concat()
+        );
+        let path = folder.join("book.twb");
+        std::fs::write(&path, xml).unwrap();
+        let out = Book::open(&path, false).and_then(describe);
+        std::fs::remove_dir_all(&folder).unwrap();
+        let out = out.unwrap();
+        let of = |at: usize| out["sheets"][at]["filters"].as_array().cloned().unwrap_or_default();
+        assert_eq!(of(0)[0]["keep"], json!(["true"]), "{out:#}");
+        assert!(of(1).is_empty() && of(2).is_empty());
+        let missing = out["missing"].as_array().unwrap();
+        let filters: Vec<_> = missing.iter().filter(|m| m["text"].as_str().unwrap().starts_with("A filter")).collect();
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0]["affects"], "numbers");
+        assert_eq!(filters[0]["on"], json!(["Is Open on Other", "Is Open on Never"]));
     }
 }

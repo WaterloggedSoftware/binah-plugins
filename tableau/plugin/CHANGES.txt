@@ -1,3 +1,7 @@
+1.2
+- A filter whose condition is a field of yes and no comes along. Before, it was left out, and the sheet showed more rows than it did.
+- What could not be brought over is said by what it affects, and once for all sheets that it is about. Binah 0.4.27 shows what can change a number first.
+
 1.1
 - Tables that were joined before they went into an extract keep their joins, and the names of their fields. Before, most sheets on them stayed behind.
 - Formulas with MAKEDATE, SPACE, and DATEDIFF in years, quarters, months, hours, minutes or seconds.

@@ -316,7 +316,7 @@ pub struct Book {
     pub xml: E,
     zip: Option<Zip>,
     hyper: Hyper,
-    notes: IndexSet<String>,
+    notes: IndexMap<String, Affects>,
     grouped: HashMap<String, IndexSet<String>>,
     pub params: HashMap<String, N>,
     pub settings: IndexMap<String, Value>,
@@ -402,27 +402,42 @@ impl Book {
 
     // -- what is said ------------------------------------------------------
 
-    pub fn note(&mut self, text: impl Into<String>) {
-        self.notes.insert(text.into());
+    pub fn note(&mut self, affects: Affects, text: impl Into<String>) {
+        self.notes.entry(text.into()).or_insert(affects);
     }
 
-    /// The same about several sheets, said once.
-    pub fn each(&mut self, text: impl Into<String>, name: &str) {
+    /// The same about several things, said once. Their names go where the text
+    /// has room for them, or else after it.
+    pub fn each(&mut self, affects: Affects, text: impl Into<String>, name: impl Into<String>) {
         let text = text.into();
         self.grouped.entry(text.clone()).or_default().insert(name.into());
-        self.notes.insert(text);
+        self.note(affects, text);
     }
 
     pub fn noted(&self, part: &str) -> bool {
-        self.notes.iter().any(|n| n.contains(part))
+        self.notes.keys().any(|n| n.contains(part))
     }
 
-    pub fn said(&self) -> Vec<String> {
-        let one = |n: &String| match self.grouped.get(n) {
-            Some(names) => n.replace("{}", &listed(names)),
-            None => n.clone(),
+    /// What is not there, with what it affects and the places it is about.
+    pub fn missing(&self) -> Vec<Value> {
+        let one = |(text, affects): (&String, &Affects)| {
+            let on = self.grouped.get(text).cloned().unwrap_or_default();
+            match text.contains("{}") {
+                true => json!({"affects": affects.name(), "text": text.replace("{}", &listed(on))}),
+                false => json!({"affects": affects.name(), "text": text, "on": on}),
+            }
         };
         self.notes.iter().map(one).collect()
+    }
+
+    /// The same as plain lines, for an application that does not know of that yet.
+    pub fn said(&self) -> Vec<String> {
+        let one = |n: &String| match self.grouped.get(n) {
+            Some(names) if n.contains("{}") => n.replace("{}", &listed(names)),
+            Some(names) => format!("{n} {}", listed(names)),
+            None => n.clone(),
+        };
+        self.notes.keys().map(one).collect()
     }
 
     // -- pictures ----------------------------------------------------------
@@ -520,7 +535,8 @@ impl Book {
             if zip.names[at].1 > MOST {
                 return cannot("The data in this file is too big.");
             }
-            let lost = |e: std::io::Error| format!("The data could not be unpacked: {e}. Check that the disk has room.");
+            let lost =
+                |e: std::io::Error| format!("The data could not be unpacked: {e}. Check that the disk has room.");
             let from = zip.archive.by_index(at).map_err(|e| lost(e.into()))?;
             let mut to = File::create(to).map_err(lost)?;
             std::io::copy(&mut from.take(MOST), &mut to).map_err(lost)?;
@@ -567,7 +583,7 @@ impl Book {
                 self.params.insert(name.into(), node);
                 self.settings.insert(title, o);
             }
-            Err(_) => self.note(format!("The setting '{title}'.")),
+            Err(_) => self.note(Affects::Use, format!("The setting '{title}'.")),
         }
     }
 
@@ -622,11 +638,7 @@ impl Book {
         let name = ds.get("name").unwrap_or_default();
         let title = ds.some("caption").unwrap_or(name);
         let s = self.sources.len();
-        self.sources.push(Source {
-            name: name.into(),
-            title: title.into(),
-            ..Default::default()
-        });
+        self.sources.push(Source { name: name.into(), title: title.into(), ..Default::default() });
         let extract = ds.one("extract/connection");
         let extract = extract.or_else(|| ds.iter("connection").into_iter().find(|c| c.is("class", "hyper")));
         let file = extract.and_then(|e| e.get("dbname"));
@@ -722,12 +734,7 @@ impl Book {
             let title = captions.get(&*t.name).copied().flatten().unwrap_or(usual);
             let title = unique(&titled(title), &mut self.titles);
             let at = self.tables.len();
-            self.tables.push(Table {
-                id: t.name.clone(),
-                key: t.key,
-                title,
-                ..Default::default()
-            });
+            self.tables.push(Table { id: t.name.clone(), key: t.key, title, ..Default::default() });
             for (raw, ty) in t.columns {
                 let name = local.get(&(t.name.clone(), &*raw));
                 let name = name.map(|n| n.to_string()).unwrap_or_else(|| format!("[{raw}]"));
@@ -787,7 +794,7 @@ impl Book {
         let first = keys.first().and_then(ends).filter(|e| plain && keys.iter().all(|k| ends(k) == Some(*e)));
         let Some((mut a, mut b)) = first else {
             let names: BTreeSet<String> = all.iter().map(|t| self.tables[*t].title.clone()).collect();
-            self.note(format!("How some of these tables go together: {}.", listed(&names)));
+            self.note(Affects::Numbers, format!("How some of these tables go together: {}.", listed(&names)));
             return Ok(all);
         };
         let mut one = self.is_key(s, b, keys.iter().map(|k| k.1).collect())?;
@@ -799,7 +806,7 @@ impl Book {
         if optional && how == "inner" {
             how = "left";
             let (a, b) = (&self.tables[a].title, &self.tables[b].title);
-            self.note(format!("That '{a}' has only rows with one in '{b}'."));
+            self.note(Affects::Numbers, format!("That '{a}' has only rows with one in '{b}'."));
         }
         self.sources[s].links.push(Link { a, b, keys, one });
         self.sources[s].kinds.insert((a, b), how.into());
@@ -851,7 +858,7 @@ impl Book {
         if !take.wrong.is_empty() || self.sources[s].tables.is_empty() {
             let what: Vec<_> = take.wrong.into_iter().collect();
             let what = if what.is_empty() { "nothing that can be read".into() } else { what.join(" and ") };
-            self.note(format!(
+            self.note(Affects::Numbers, format!(
                 "The data source '{title}', which reads from {what}. Save the workbook with an extract to bring it over."
             ));
             return Ok(false);
@@ -871,7 +878,7 @@ impl Book {
             }
             let ends = keys.first().and_then(|(x, y)| Some((self.fields[*x].table?, self.fields[*y].table?)));
             let Some((a, b)) = ends else {
-                self.note(format!("How two of the tables of '{title}' go together."));
+                self.note(Affects::Numbers, format!("How two of the tables of '{title}' go together."));
                 continue;
             };
             let turned = |(x, y): (Fid, Fid)| if self.fields[x].table == Some(a) { (x, y) } else { (y, x) };
@@ -891,10 +898,13 @@ impl Book {
             return path;
         }
         if self.zip.as_ref().is_some_and(|z| z.has(&path)) {
-            self.note(format!(
-                "The file '{path}' is packed into the workbook without an extract. Save it with one, or change the \
+            self.note(
+                Affects::Numbers,
+                format!(
+                    "The file '{path}' is packed into the workbook without an extract. Save it with one, or change the \
                  ending of a copy to .zip, unpack that and choose the file."
-            ));
+                ),
+            );
         }
         let from = full(&self.path);
         let at = from.parent().unwrap_or(Path::new("")).join(path);
@@ -952,7 +962,8 @@ impl Book {
         }
         for t in self.sources[s].tables.clone() {
             let within = self.sources[s].fields.values().copied();
-            let formulas = within.filter(|f| self.fields[*f].table == Some(t) && self.fields[*f].state == State::Formula);
+            let formulas =
+                within.filter(|f| self.fields[*f].table == Some(t) && self.fields[*f].state == State::Formula);
             self.tables[t].formulas = formulas.collect();
             let mut taken = HashSet::new();
             let table = &self.tables[t];
@@ -965,7 +976,7 @@ impl Book {
         self.named.insert(self.sources[s].name.clone(), s);
         if ds.one("filter").is_some() {
             let title = &self.sources[s].title;
-            self.note(format!("The filters of the data source '{title}'."));
+            self.note(Affects::Numbers, format!("The filters of the data source '{title}'."));
         }
         Ok(())
     }
@@ -1010,7 +1021,7 @@ impl Book {
             }
             if keys.is_empty() {
                 let (a, b) = (&self.tables[a].title, &self.tables[b].title);
-                self.note(format!("How '{a}' and '{b}' go together."));
+                self.note(Affects::Numbers, format!("How '{a}' and '{b}' go together."));
                 continue;
             }
             let (one, turn) = if self.sources[s].live {
@@ -1065,13 +1076,7 @@ impl Book {
     }
 
     fn parsed(&mut self, s: Sid, f: Fid, above: &[Fid]) -> Res<N> {
-        let mut r = Resolver {
-            s,
-            f,
-            above,
-            levels: false,
-            b: self,
-        };
+        let mut r = Resolver { s, f, above, levels: false, b: self };
         let field = &r.b.fields[f];
         if let Some(set) = field.set {
             return r.set(set);
@@ -1192,7 +1197,7 @@ impl Book {
     fn stays(&mut self, f: Fid, held: &BTreeSet<String>) {
         for title in held {
             let name = self.fields[f].title.clone();
-            self.each(stays(title), &name);
+            self.each(Affects::Use, stays(title), &name);
         }
     }
 
@@ -1352,6 +1357,29 @@ impl Table {
     pub fn all(&self) -> Vec<Fid> {
         let made = self.made.iter().map(|(f, _)| f);
         self.fields.iter().chain(made).chain(&self.formulas).copied().collect()
+    }
+}
+
+/// What someone has to know of it for, if something is not there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Affects {
+    /// A number can be another one, or rows are missing.
+    Numbers,
+    /// It cannot be clicked, chosen or changed any more.
+    Use,
+    Looks,
+    /// All of it is there, in another way.
+    Known,
+}
+
+impl Affects {
+    fn name(self) -> &'static str {
+        match self {
+            Affects::Numbers => "numbers",
+            Affects::Use => "use",
+            Affects::Looks => "looks",
+            Affects::Known => "known",
+        }
     }
 }
 
@@ -1583,7 +1611,7 @@ impl Resolver<'_> {
         }
         let title = &self.b.fields[self.f].title;
         let text = format!("How '{title}' followed the fields of its sheet: it goes by those that are on {{}} now.");
-        self.b.each(text, place);
+        self.b.each(Affects::Known, text, place);
         Ok(on)
     }
 
@@ -1661,12 +1689,7 @@ impl Resolver<'_> {
             if let Some(rest) = &rest {
                 more.insert("rest".into(), json!(rest));
             }
-            self.b.fields[self.f].made = Some(Made {
-                kind: "groups",
-                of: whole,
-                more,
-                by: None,
-            });
+            self.b.fields[self.f].made = Some(Made { kind: "groups", of: whole, more, by: None });
         }
         self.b.fields[self.f].ty = "text";
         Ok(match cases.is_empty() {
@@ -1750,12 +1773,7 @@ impl Resolver<'_> {
         self.b.fields[self.f].level = Some(whole);
         if only && !out && self.b.sources[self.s].live && self.b.fields[whole].ast.is_none() {
             let more = [("values".to_string(), json!(values))].into_iter().collect();
-            self.b.fields[self.f].made = Some(Made {
-                kind: "set",
-                of: whole,
-                more,
-                by: None,
-            });
+            self.b.fields[self.f].made = Some(Made { kind: "set", of: whole, more, by: None });
         }
         let mut tests = Vec::new();
         for v in &values {
@@ -1773,7 +1791,7 @@ impl Resolver<'_> {
         let count = F::read(g.get("count").unwrap_or_default(), self)?;
         let title = self.b.fields[self.f].title.clone();
         for held in self.b.held(&count) {
-            self.b.each(stays(&held), &title);
+            self.b.each(Affects::Use, stays(&held), &title);
         }
         let count = self.b.frozen(&count).number().map(|c| c as i64);
         let (Some(level), Some(count)) = (level, count.filter(|c| *c >= 1)) else {
@@ -1794,12 +1812,7 @@ impl Resolver<'_> {
             let mut more = Map::new();
             more.insert(if lowest { "smallest" } else { "largest" }.into(), json!(count));
             more.insert("total".into(), json!(total));
-            self.b.fields[self.f].made = Some(Made {
-                kind: "set",
-                of: whole,
-                more,
-                by: Some(measured),
-            });
+            self.b.fields[self.f].made = Some(Made { kind: "set", of: whole, more, by: Some(measured) });
         }
         Ok(n(Top(of, by, count, lowest)))
     }
@@ -1819,12 +1832,7 @@ const APART: &str = "it uses tables that do not go together one to one";
 
 impl Query {
     pub fn new(s: Option<Sid>, base: Option<Tid>) -> Self {
-        Query {
-            s,
-            base,
-            used: base.into_iter().collect(),
-            extra: Vec::new(),
-        }
+        Query { s, base, used: base.into_iter().collect(), extra: Vec::new() }
     }
 
     fn alias(&self, b: &Book, t: Tid) -> Res<String> {
@@ -1871,9 +1879,7 @@ impl Query {
         let (by, group, from) = (by.join(", "), group.join(", "), q.from(b)?);
         let on = mine.iter().enumerate().map(|(i, m)| format!("{name}.d{i} IS NOT DISTINCT FROM {m}"));
         let on = on.collect::<Vec<_>>().join(" AND ");
-        self.extra.push(format!(
-            "LEFT JOIN (SELECT {by}, {what} AS v {from} GROUP BY {group}) {name} ON {on}"
-        ));
+        self.extra.push(format!("LEFT JOIN (SELECT {by}, {what} AS v {from} GROUP BY {group}) {name} ON {on}"));
         Ok(format!("{name}.v"))
     }
 

@@ -1,6 +1,6 @@
 //! Sheets, as the application describes them.
 
-use crate::data::{Book, Fid, Sid, literal, members, simple};
+use crate::data::{Affects, Book, Fid, Sid, literal, members, simple};
 use crate::formula::{self as F, Names, Node::*, Res, cannot, n};
 use crate::looks::{self, Fields};
 use crate::missed::{self, listed};
@@ -166,11 +166,7 @@ pub struct Ref {
 /// What a text refers to.
 pub fn refs(text: &str) -> Vec<Ref> {
     let all = re!(r"\[((?:[^\]]|\]\])*)\]\.\[((?:[^\]]|\]\])*)\]").captures_iter(text);
-    let made = |m: regex::Captures| Ref {
-        text: m[0].into(),
-        source: m[1].into(),
-        inner: m[2].into(),
-    };
+    let made = |m: regex::Captures| Ref { text: m[0].into(), source: m[1].into(), inner: m[2].into() };
     all.map(made).collect()
 }
 
@@ -268,10 +264,7 @@ impl Sheets {
     }
 
     pub fn plain_pill(&mut self, field: Fid) -> P {
-        self.pill(Pill {
-            field,
-            ..Default::default()
-        })
+        self.pill(Pill { field, ..Default::default() })
     }
 
     /// Whether it is a number that a chart measures.
@@ -384,7 +377,7 @@ impl Sheets {
                 }
                 if !before.is_empty() && work.is_none() {
                     let title = &self.b.fields[f].title;
-                    self.b.note(format!(
+                    self.b.note(Affects::Numbers, format!(
                         "On '{name}', what '{title}' is worked out from the marks around it. The plain value is there."
                     ));
                 }
@@ -399,7 +392,7 @@ impl Sheets {
         }
         if !field.settled() {
             let why = field.why.as_deref().unwrap_or("None");
-            self.b.note(format!("On '{name}', '{}': {why}.", field.title));
+            self.b.note(Affects::Numbers, format!("On '{name}', '{}': {why}.", field.title));
             return None;
         }
         let dated = field.dated();
@@ -629,13 +622,16 @@ impl Sheets {
         let mut places: Vec<P> = places.collect();
         places.sort_by_key(|p| self.of(*p).geo);
         let Some(&area) = places.last() else {
-            self.b.note(format!("The map on '{name}', which goes by points or by nothing that has a place here."));
+            self.b.note(
+                Affects::Looks,
+                format!("The map on '{name}', which goes by points or by nothing that has a place here."),
+            );
             return false;
         };
         let mut marks = O::new();
         marks.insert("area".into(), self.out(area));
         if panes.iter().any(|p| matches!(&*p.mark, "Circle" | "Shape" | "Pie" | "Square")) {
-            self.b.each("The marks at places on {}. The places themselves are shaded instead.", name);
+            self.b.each(Affects::Looks, "The marks at places on {}. The places themselves are shaded instead.", name);
         }
         if let Some((_, p)) = on.iter().find(|(tag, _)| tag == "color") {
             marks.insert("color".into(), self.out(*p));
@@ -661,6 +657,7 @@ impl Sheets {
         o.insert("marks".into(), Value::Object(marks));
         let title = self.title(area);
         self.b.each(
+            Affects::Looks,
             format!(
                 "The outlines of the places on {{}}. Get a file that has them, a GeoJSON or a shapefile, right-click \
                  '{title}' in the Data panel and choose Areas."
@@ -670,6 +667,7 @@ impl Sheets {
         if places.len() > 1 {
             let first = self.title(places[0]);
             self.b.each(
+                Affects::Looks,
                 format!("That places on {{}} were told apart by '{first}' as well. Here it is only by '{title}'."),
                 name,
             );
@@ -706,10 +704,13 @@ impl Sheets {
                 o.insert("behind".into(), out);
             } else {
                 let file = picture.strip_prefix("file:///").unwrap_or(picture);
-                self.b.note(format!(
-                    "The picture behind '{name}', whose file is not there: {file}. Choose it again with 'Picture \
+                self.b.note(
+                    Affects::Looks,
+                    format!(
+                        "The picture behind '{name}', whose file is not there: {file}. Choose it again with 'Picture \
                      behind' on the Chart panel."
-                ));
+                    ),
+                );
             }
             return;
         }
@@ -719,7 +720,8 @@ impl Sheets {
     fn reference_lines(&mut self, o: &mut O, w: E, name: &str) {
         let there: Vec<_> = list(o, "columns").iter().chain(list(o, "rows")).map(pair).collect();
         let chart = o["chart"].as_str().unwrap_or_default().to_string();
-        let digits = |t: Option<&str>| t.filter(|t| t.chars().all(|c| c.is_ascii_digit())).and_then(|t| t.parse::<i64>().ok());
+        let digits =
+            |t: Option<&str>| t.filter(|t| t.chars().all(|c| c.is_ascii_digit())).and_then(|t| t.parse::<i64>().ok());
         let mut lost = false;
         let mut lines: Vec<Value> = Vec::new();
         let guess = w.one("table/forecast-specification").filter(|g| g.is("enabled", "true"));
@@ -734,7 +736,11 @@ impl Sheets {
                 line["ahead"] = json!(ahead);
             }
             lines.push(line);
-            self.b.each("The numbers of the forecast on {}, which are worked out anew here and can differ.", name);
+            self.b.each(
+                Affects::Numbers,
+                "The numbers of the forecast on {}, which are worked out anew here and can differ.",
+                name,
+            );
         }
         if self.clustered.contains(name) {
             if chart == "scatter" {
@@ -745,9 +751,13 @@ impl Sheets {
                     line["count"] = json!(count);
                 }
                 lines.push(line);
-                self.b.each("Which points are together on {}: that is worked out anew here and can differ.", name);
+                self.b.each(
+                    Affects::Numbers,
+                    "Which points are together on {}: that is worked out anew here and can differ.",
+                    name,
+                );
             } else {
-                self.b.each("The colors by cluster on {}.", name);
+                self.b.each(Affects::Looks, "The colors by cluster on {}.", name);
             }
         }
         for e in w.iter("reference-line") {
@@ -766,11 +776,15 @@ impl Sheets {
                     lost = true;
                     continue;
                 };
-                let mut line = json!({"kind": "fixed", "value": at, "name": title, "on": self.here(self.pills[p].field)});
+                let mut line =
+                    json!({"kind": "fixed", "value": at, "name": title, "on": self.here(self.pills[p].field)});
                 line.as_object_mut().into_iter().for_each(|l| l.extend(looks::drawn(w, e)));
                 lines.push(line);
                 if held.is_some() {
-                    self.b.note(format!("What changing '{title}' did to the line on '{name}': it stays where it was."));
+                    self.b.note(
+                        Affects::Use,
+                        format!("What changing '{title}' did to the line on '{name}': it stays where it was."),
+                    );
                 }
                 continue;
             }
@@ -807,7 +821,7 @@ impl Sheets {
             o.insert("lines".into(), json!(once));
         }
         if lost {
-            self.b.note(format!("Some of the reference lines on '{name}'. Add them from the Analytics tab."));
+            self.b.each(Affects::Looks, "Some of the reference lines. Add them from the Analytics tab.", name);
         }
     }
 
@@ -828,7 +842,8 @@ impl Sheets {
 
     /// Dots have no axis to go along. All of them together are looked at.
     fn along(&self, o: &mut O, seen: &[P]) {
-        let looks_at = seen.iter().filter(|p| self.pills[**p].work.is_some() || self.b.field_across(self.pills[**p].field));
+        let looks_at =
+            seen.iter().filter(|p| self.pills[**p].work.is_some() || self.b.field_across(self.pills[**p].field));
         let looks_at: HashSet<_> = looks_at.map(|p| self.pair(*p)).collect();
         let number = |p: &Value| p.get("total").is_none_or(|t| t != "none") || p["continuous"] == true;
         let mut shelves = list(o, "columns").iter().chain(list(o, "rows"));
@@ -861,12 +876,8 @@ impl Sheets {
         if found.len() < 4 {
             return None;
         }
-        let pill = |field| Pill {
-            field,
-            total: if single { None } else { Some("min") },
-            green: single,
-            ..Default::default()
-        };
+        let pill =
+            |field| Pill { field, total: if single { None } else { Some("min") }, green: single, ..Default::default() };
         let found = found.into_iter().map(|(k, f)| (k, self.pill(pill(f))));
         Some((day, found.collect()))
     }
@@ -942,10 +953,13 @@ impl Sheets {
             (main, empty_axes) = (pie, false);
             o.insert("hole".into(), json!(60));
             if !inner.is_empty() {
-                self.b.note(format!(
-                    "On '{name}', {} in the middle. The total of the parts is there, if they add up to one.",
-                    listed(inner)
-                ));
+                self.b.note(
+                    Affects::Numbers,
+                    format!(
+                        "On '{name}', {} in the middle. The total of the parts is there, if they add up to one.",
+                        listed(inner)
+                    ),
+                );
             }
             panes = vec![main.clone()];
         }
@@ -966,7 +980,7 @@ impl Sheets {
         if mark == "Pie" {
             // How large the pies are, by a number, has no place here.
             if on.iter().any(|(t, _)| t == "size") {
-                self.b.each("The sizes of the pies on {}. They are all the same here.", name);
+                self.b.each(Affects::Looks, "The sizes of the pies on {}. They are all the same here.", name);
             }
             on.retain(|(tag, _)| tag != "size");
             for (tag, _) in on.iter_mut().filter(|(tag, _)| tag == "wedge-size") {
@@ -999,7 +1013,7 @@ impl Sheets {
             };
         } else {
             chart = chart_of(&mark).unwrap_or_else(|| {
-                self.b.note(format!("On '{name}', marks of the kind '{mark}'. It is a table here."));
+                self.b.note(Affects::Looks, format!("On '{name}', marks of the kind '{mark}'. It is a table here."));
                 "table"
             });
         }
@@ -1007,7 +1021,8 @@ impl Sheets {
             // All of the slices would be in one, without saying of what.
             let apart = cols.iter().chain(rows.iter()).filter(|p| !self.adds(**p));
             let apart = listed(apart.map(|p| self.title(*p)));
-            self.b.note(format!("On '{name}', a pie for each {apart}. Here it is one for all of them."));
+            self.b
+                .note(Affects::Looks, format!("On '{name}', a pie for each {apart}. Here it is one for all of them."));
             cols.retain(|p| self.adds(*p));
             rows.retain(|p| self.adds(*p));
         }
@@ -1038,7 +1053,7 @@ impl Sheets {
                 if let Some(here) = here {
                     self.pills[here].show = Some("both");
                 } else if self.adds(q) {
-                    self.b.each("The pictures on {}.", name);
+                    self.b.each(Affects::Looks, "The pictures on {}.", name);
                 } else {
                     self.pills[q].show = Some("pictures");
                     rows.push(q);
@@ -1110,7 +1125,7 @@ impl Sheets {
                 marks.insert("picture", Mark::One(first));
             }
             if pictures.len() > 1 {
-                self.b.each("Some of the pictures on {}.", name);
+                self.b.each(Affects::Looks, "Some of the pictures on {}.", name);
             }
             // Pictures over some of the dots, on an axis that has no value for
             // the others. Here that says which have one.
@@ -1133,7 +1148,10 @@ impl Sheets {
         }
         let mut written = if empty_axes { Vec::new() } else { self.label(w, name) };
         // One bar for one number says nothing by its length, only by its label.
-        if chart == "bar" && !empty_axes && !written.is_empty() && marks.keys().all(|k| matches!(&**k, "label" | "tooltip"))
+        if chart == "bar"
+            && !empty_axes
+            && !written.is_empty()
+            && marks.keys().all(|k| matches!(&**k, "label" | "tooltip"))
             && let [only] = real[..]
             && self.adds(only)
         {
@@ -1203,7 +1221,7 @@ impl Sheets {
             }
         }
         if lost {
-            self.b.note(format!("The log scale of '{name}'. Only dots and lines can have one here."));
+            self.b.note(Affects::Looks, format!("The log scale of '{name}'. Only dots and lines can have one here."));
         }
         let marks = marks.iter().map(|(k, m)| {
             let out = match m {
@@ -1272,10 +1290,11 @@ impl Sheets {
             if folded.contains_key(&("cols", &*text, &*nth)) && !pictures(own) {
                 let now = if met.contains(&self.same(p)) { "is there once." } else { "has a chart of its own." };
                 let title = self.title(p);
-                self.b.note(format!(
-                    "On '{name}', '{title}' lay over another number along the bottom. That can only be done with \
-                     numbers on Rows here, so it {now}"
-                ));
+                let text = format!(
+                    "A number lay over another along the bottom. That can only be done with numbers on Rows here, \
+                     so it {now}"
+                );
+                self.b.each(Affects::Looks, text, format!("{title} on {name}"));
             }
             met.push(self.same(p));
         }
@@ -1313,7 +1332,7 @@ impl Sheets {
             let Some(how) = how.filter(|how| can_lie_over(chart) && can_lie_over(how)) else {
                 if chart != "table" {
                     let now = if again { "is there once." } else { "has a chart of its own." };
-                    self.b.note(format!(
+                    self.b.note(Affects::Looks, format!(
                         "On '{name}', '{title}' lay over another number. Only bars, lines, areas and dots can do that \
                          here, so it {now}"
                     ));
@@ -1340,9 +1359,10 @@ impl Sheets {
                 on.filter(|(t, q)| t == "color" && !self.adds(*q)).map(|(_, q)| self.same(*q)).collect()
             };
             if coloured.is_some() && split(below).difference(&split(own)).next().is_some() {
-                self.b.note(format!(
-                    "On '{name}', '{title}' was not split by the colors of what it lies over. Here it is."
-                ));
+                self.b.note(
+                    Affects::Looks,
+                    format!("On '{name}', '{title}' was not split by the colors of what it lies over. Here it is."),
+                );
             }
             self.first = self.first.take().or(below_tint);
             before = Some((at, own, tint));
@@ -1365,9 +1385,7 @@ impl Sheets {
             let mut days = Vec::new();
             let sizes = e.all("style/style-rule/format").into_iter().filter(|f| f.is("attr", "size"));
             let size = sizes.filter_map(|f| f.num("value")).next();
-            let by = |tag: &str| -> Vec<P> {
-                pane.on.iter().filter(|(t, _)| t == tag).map(|(_, p)| *p).collect()
-            };
+            let by = |tag: &str| -> Vec<P> { pane.on.iter().filter(|(t, _)| t == tag).map(|(_, p)| *p).collect() };
             let kind = match &*pane.mark {
                 "Area" => Some("area"),
                 "Line" => Some("line"),
@@ -1377,7 +1395,7 @@ impl Sheets {
             let p;
             if let (Some(kind), Some(date)) = (kind, date) {
                 let Some(q) = by("lod").into_iter().find(|q| self.adds(*q)) else {
-                    self.b.note(format!("A small chart in the cells of '{name}'."));
+                    self.b.note(Affects::Looks, format!("A small chart in the cells of '{name}'."));
                     continue;
                 };
                 p = q;
@@ -1571,7 +1589,7 @@ impl Sheets {
     fn pictured(&mut self, p: P, name: &str) -> bool {
         let there = self.b.pictures_of(self.pills[p].field).is_some();
         if !there {
-            self.b.each("The pictures on {}.", name);
+            self.b.each(Affects::Looks, "The pictures on {}.", name);
         }
         there
     }
@@ -1608,7 +1626,10 @@ impl Sheets {
             } else if let Some(of) = of.filter(|of| there(self, *of).is_some()) {
                 let by = by.map_or("something".into(), |by| format!("'{}'", self.title(by)));
                 let of = self.title(of);
-                self.b.note(format!("The order of '{of}' on '{name}', which is by {by} that is not on the sheet."));
+                self.b.note(
+                    Affects::Looks,
+                    format!("The order of '{of}' on '{name}', which is by {by} that is not on the sheet."),
+                );
             }
         }
     }
@@ -1643,7 +1664,7 @@ impl Sheets {
                 s.sets.contains_key(&name) && s.fields.get(&name).is_some_and(is_all)
             });
             if s.is_some() && !all {
-                self.b.note(format!("A filter on '{name}', so it shows more than it did."));
+                self.b.each(Affects::Numbers, "A filter, so that these show more than they did.", name);
             }
             return None;
         };
@@ -1651,7 +1672,8 @@ impl Sheets {
             Ok(o) => Some(o),
             Err(why) => {
                 let title = self.title(p);
-                self.b.note(format!("A filter on '{name}' by '{title}', so it shows more than it did: {why}."));
+                let text = format!("A filter, so that these show more than they did: {why}.");
+                self.b.each(Affects::Numbers, text, format!("{title} on {name}"));
                 None
             }
         }
@@ -1661,6 +1683,20 @@ impl Sheets {
     fn counted(&self, g: E) -> Option<F::N> {
         let name = g.get("count")?;
         self.b.params.get(name.strip_prefix("[Parameters].").unwrap_or(name)).cloned()
+    }
+
+    /// Whether a list of values is all rows where a field of yes and no holds,
+    /// as the condition on it is that field and nothing else.
+    fn holds(&self, g: E, s: Sid, p: P) -> bool {
+        let own = g.get("expression").and_then(|e| self.b.sources[s].fields.get(e.trim()));
+        let inner = g.all("groupfilter");
+        // What the condition is asked of has to have them in it.
+        let yes = match &inner[..] {
+            [all] if all.is("function", "level-members") => true,
+            [some] => members(some).is_some_and(|(_, values, out)| values.contains(&Some("true".into())) != out),
+            _ => false,
+        };
+        g.is("function", "filter") && self.of(p).ty == "yes_no" && own == Some(&self.pills[p].field) && yes
     }
 
     fn filtered(&mut self, f: E, g: Option<E>, s: Sid, p: P) -> Res<Value> {
@@ -1676,7 +1712,10 @@ impl Sheets {
                 }
             }
             (Some("categorical"), Some(g)) => {
-                let (_, values, out) = members(g).ok_or("it is worked out")?;
+                let (_, values, out) = match self.holds(g, s, p) {
+                    true => (None, vec![Some("true".into())], false),
+                    false => members(g).ok_or("it is worked out")?,
+                };
                 let by = self.pills[p].by;
                 if !matches!(by, None | Some("exact")) && !(by == Some("day") && ty == "date") {
                     return cannot("it is about parts of a date");

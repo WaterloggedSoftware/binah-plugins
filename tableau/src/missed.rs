@@ -1,7 +1,7 @@
 //! What a sheet or page had that is not brought over and that nothing else
 //! says. It is easy to lose something without a word, and worse than losing it.
 
-use crate::data::State;
+use crate::data::{Affects, State};
 use crate::re;
 use crate::sheets::{O, Pane, Sheets, first_ref, list, pair};
 use crate::words;
@@ -87,7 +87,7 @@ pub fn of_sheet(s: &mut Sheets, w: E, o: &O, panes: &[Pane]) {
     let name = o["name"].as_str().unwrap_or_default();
     if o.contains_key("rings") {
         if !list(o, "rows").iter().any(|p| p["colored"] == true) {
-            s.b.note(format!("The colors of the names around '{name}'."));
+            s.b.note(Affects::Looks, format!("The colors of the names around '{name}'."));
         }
         return;
     }
@@ -102,7 +102,7 @@ pub fn of_sheet(s: &mut Sheets, w: E, o: &O, panes: &[Pane]) {
     let some = |v: &Value| v.as_array().is_some_and(|l| !l.is_empty());
     let own = chart == "table" && shelved.any(|p| some(&p["column"]["text"]));
     if !o.contains_key("text") && !own && w.iter("customized-label").into_iter().any(worded) {
-        s.b.each("The wording and layout of the labels on {}.", name);
+        s.b.each(Affects::Looks, "The wording and layout of the labels on {}.", name);
     }
     if matches!(chart, "card" | "map") || matches!(chart, "candlestick" | "table") && panes.len() > 2 {
         return;
@@ -124,10 +124,14 @@ pub fn of_sheet(s: &mut Sheets, w: E, o: &O, panes: &[Pane]) {
         lost.extend(on.iter().filter(|(tag, f)| *tag == "text" && !label.contains(f)).map(|(_, f)| &*f.0));
     }
     if !lost.is_empty() {
-        s.b.note(format!(
-            "On '{name}', {}, which the chart showed as well. There is no place for it here.",
-            listed(lost)
-        ));
+        s.b.each(
+            Affects::Looks,
+            "The chart showed these fields as well. There is no place for them here.",
+            format!(
+                "{} on {name}",
+                lost.iter().collect::<IndexSet<_>>().into_iter().copied().collect::<Vec<_>>().join(", ")
+            ),
+        );
     }
 }
 
@@ -173,10 +177,13 @@ pub fn of_clicks(s: &mut Sheets, leads: &HashMap<(String, String), String>) {
         let far: Vec<_> = far.map(|(d, _)| *d).collect();
         if !far.is_empty() && there {
             let on = on.unwrap_or("None");
-            s.b.note(format!(
-                "A click on '{sheet}' on '{on}' also filtered {}. Here it only filters its own dashboard.",
-                listed(far)
-            ));
+            s.b.note(
+                Affects::Use,
+                format!(
+                    "A click on '{sheet}' on '{on}' also filtered {}. Here it only filters its own dashboard.",
+                    listed(far)
+                ),
+            );
         }
         for o in &s.out {
             let name = o["name"].as_str().unwrap_or_default();
@@ -193,7 +200,7 @@ pub fn of_clicks(s: &mut Sheets, leads: &HashMap<(String, String), String>) {
         }
     }
     if !fixed.is_empty() {
-        s.b.note(format!(
+        s.b.note(Affects::Numbers, format!(
             "{} followed what was clicked. Here they are always worked out from all the rows, so after a click {} can \
              show the wrong thing, or nothing.",
             listed(fixed.keys()),
@@ -212,9 +219,12 @@ pub fn of_sources(s: &mut Sheets) {
             if let Some(first) = c.one("aliases/alias").filter(|_| dated && c.get("param-domain-type").is_none()) {
                 let name = c.some("caption").or(c.get("name")).unwrap_or_default();
                 let first = first.get("value").unwrap_or_default();
-                s.b.note(format!(
-                    "The names shown for values of '{name}', such as '{first}'. The values themselves show instead."
-                ));
+                s.b.note(
+                    Affects::Looks,
+                    format!(
+                        "The names shown for values of '{name}', such as '{first}'. The values themselves show instead."
+                    ),
+                );
             }
         }
     }

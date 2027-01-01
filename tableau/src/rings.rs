@@ -1,6 +1,6 @@
 //! Polygons that make up rings, as a heatmap that goes around in them.
 
-use crate::data::{Query, Sid, Tid, plain_text};
+use crate::data::{Affects, Query, Sid, Tid, plain_text};
 use crate::formula::{self as F, N, Node, Res};
 use crate::sheets::{P, Pane, Sheets, pair};
 use crate::words;
@@ -225,7 +225,8 @@ fn worked_out(q: &mut Asking, name: &str, across: P, up: P, pane: &Pane, panes: 
     }
     let differ = outer.values().collect::<HashSet<_>>().len() == outer.len();
     if outer.len() == races.iter().collect::<HashSet<_>>().len() && differ {
-        let cases = outer.iter().map(|(k, v)| format!("WHEN {} THEN {}", quoted(k.as_deref().unwrap_or("None")), quoted(v)));
+        let cases =
+            outer.iter().map(|(k, v)| format!("WHEN {} THEN {}", quoted(k.as_deref().unwrap_or("None")), quoted(v)));
         let cases: Vec<_> = cases.collect();
         let formula = format!("CASE {} {} END", field(q, a), cases.join(" "));
         let title = format!("{} label", q.s.title(a));
@@ -301,7 +302,7 @@ fn ordered(
         }
         None => {
             let title = q.s.title(p);
-            q.s.b.note(format!("The order of '{title}' on '{name}'."));
+            q.s.b.note(Affects::Looks, format!("The order of '{title}' on '{name}'."));
         }
     }
     Ok(p)
